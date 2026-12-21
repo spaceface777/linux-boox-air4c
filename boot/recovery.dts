@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
-/* The bootloader only starts a recovery image that has a matching overlay. */
+/*
+ * The bootloader only starts a recovery image that has a matching overlay.
+ * At least one fragment must use a label (here &chosen), or it gives up and
+ * enters fastboot.
+ */
 /dts-v1/;
 /plugin/;
 
@@ -14,6 +18,14 @@
 
 		__overlay__ {
 			qcom,board-id = <8 0>;
+		};
+	};
+
+	fragment@1 {
+		target = <&chosen>;
+
+		__overlay__ {
+			onyx,recovery-overlay;
 		};
 	};
 };

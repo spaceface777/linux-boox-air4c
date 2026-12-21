@@ -31,7 +31,7 @@
 	qcom,msm-id = <434 0x10000>, <459 0x10000>;
 	qcom,board-id = <0 0>;
 
-	chosen { };
+	chosen: chosen { };
 
 	battery: battery {
 		compatible = "simple-battery";
