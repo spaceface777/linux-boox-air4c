@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/* The bootloader only starts a recovery image that has a matching overlay. */
+/dts-v1/;
+/plugin/;
+
+/ {
+	model = "BOOX Note Air 4C";
+	compatible = "onyx,note-air-4c", "qcom,sm6350";
+	qcom,msm-id = <434 0x10000>, <459 0x10000>;
+	qcom,board-id = <8 0>;
+
+	fragment@0 {
+		target-path = "/";
+
+		__overlay__ {
+			qcom,board-id = <8 0>;
+		};
+	};
+};

@@ -1,0 +1,73 @@
+#!/bin/busybox sh
+# Starts the kernel that lives in the rootfs. If that is not possible, or it
+# failed three times in a row, it opens a root shell on USB instead.
+export PATH=/bin:/sbin
+/bin/busybox --install -s /bin
+mount -t devtmpfs dev /dev
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+exec > /dev/kmsg 2>&1
+
+# partition NAME: print its device, waiting for the storage to appear
+partition() {
+	for _ in $(seq 50); do
+		for p in /sys/class/block/*; do
+			if grep -qx "PARTNAME=$1" "$p/uevent"; then
+				echo "/dev/${p##*/}"
+				return
+			fi
+		done
+		sleep 0.1
+	done
+	return 1
+}
+
+# Wi-Fi needs this tablet's own modem data. Copy it once.
+save_modem_data() {
+	dir=/mnt/var/lib/rmtfs
+	[ ! -d $dir ] || return 0
+	mkdir -p -m 700 $dir.new
+	cat "$(partition modemst1)" > $dir.new/modem_fs1 &&
+		cat "$(partition modemst2)" > $dir.new/modem_fs2 &&
+		cat "$(partition fsg)" > $dir.new/modem_fsg &&
+		mv $dir.new $dir
+}
+
+boot() {
+	mount -t btrfs -o subvol=@ "$(partition rawdump)" /mnt || return
+	cd /mnt/boot || return
+	tries=$(cat tries 2> /dev/null || echo 0)
+	if [ "$tries" -ge 3 ]; then
+		echo "boot: Linux failed to start $tries times"
+		return
+	fi
+	save_modem_data || echo "boot: could not copy the modem data"
+	kexec -c -l Image --dtb=air4c.dtb --command-line="$(cat cmdline)" || return
+	# The running system deletes this file once it is up.
+	echo $((tries + 1)) > tries
+	cd / && umount /mnt && kexec -e
+}
+
+usb_shell() {
+	mount -t configfs config /sys/kernel/config
+	g=/sys/kernel/config/usb_gadget/air4c
+	mkdir $g && cd $g || return
+	echo 0x1d6b > idVendor
+	echo 0x0104 > idProduct
+	mkdir -p strings/0x409 configs/c.1 functions/acm.shell
+	echo "BOOX Note Air 4C recovery shell" > strings/0x409/product
+	ln -s functions/acm.shell configs/c.1/
+	ls /sys/class/udc > UDC
+	cd /
+	while :; do
+		setsid sh -c 'exec sh -i < /dev/ttyGS0 > /dev/ttyGS0 2>&1'
+		sleep 1
+	done
+}
+
+boot
+echo "boot: opening a shell on USB"
+usb_shell
+echo "boot: no USB, restarting"
+sleep 5
+reboot -f
