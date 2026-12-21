@@ -6,8 +6,8 @@ BUILD     ?= $(CURDIR)/../build
 MKBOOTIMG := $(BUILD)/mkbootimg
 ROOT      := $(BUILD)/initramfs
 
-# Leave the bootloader's display, clocks and power alone.
-CMDLINE := maxcpus=1 clk_ignore_unused pd_ignore_unused regulator_ignore_unused
+# Leave the bootloader's display, clocks and power alone, and never idle deeply.
+CMDLINE := maxcpus=1 cpuidle.off=1 clk_ignore_unused pd_ignore_unused regulator_ignore_unused
 
 $(BUILD)/boot.img: init recovery.dts $(BUILD)/boot/arch/arm64/boot/Image.gz $(BUILD)/air4c/arch/arm64/boot/dts/qcom/air4c.dtb | $(MKBOOTIMG)
 	rm -rf $(ROOT)

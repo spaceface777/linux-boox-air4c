@@ -57,8 +57,13 @@ usb_shell() {
 	mkdir -p strings/0x409 configs/c.1 functions/acm.shell
 	echo "BOOX Note Air 4C recovery shell" > strings/0x409/product
 	ln -s functions/acm.shell configs/c.1/
-	ls /sys/class/udc > UDC
+	for _ in $(seq 100); do
+		udc=$(ls /sys/class/udc)
+		[ -z "$udc" ] || break
+		sleep 0.1
+	done
 	cd /
+	echo "$udc" > $g/UDC || return
 	while :; do
 		setsid sh -c 'exec sh -i < /dev/ttyGS0 > /dev/ttyGS0 2>&1'
 		sleep 1
