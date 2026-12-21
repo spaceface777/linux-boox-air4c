@@ -1,0 +1,57 @@
+QSEECOM: let the fingerprint driver call its TrustZone app
+
+diff --git a/drivers/firmware/qcom/Kconfig b/drivers/firmware/qcom/Kconfig
+index 3ad22f8..e816574 100644
+--- a/drivers/firmware/qcom/Kconfig
++++ b/drivers/firmware/qcom/Kconfig
+@@ -79,4 +79,8 @@ config QCOM_QSEECOM_UEFISECAPP
+ 	  Select Y here to provide access to EFI variables on the aforementioned
+ 	  platforms.
+ 
++config AIR4C_QSEE
++	tristate "BOOX Note Air 4C fingerprint reader"
++	depends on QCOM_QSEECOM && QCOM_TZMEM
++
+ endmenu
+diff --git a/drivers/firmware/qcom/Makefile b/drivers/firmware/qcom/Makefile
+index 88ce74d..ca7c01d 100644
+--- a/drivers/firmware/qcom/Makefile
++++ b/drivers/firmware/qcom/Makefile
+@@ -9,5 +9,6 @@ CFLAGS_qcom_scm-smc.o := -I$(src)
+ obj-$(CONFIG_QCOM_TZMEM)	+= qcom_tzmem.o
+ obj-$(CONFIG_QCOM_QSEECOM)	+= qcom_qseecom.o
+ obj-$(CONFIG_QCOM_QSEECOM_UEFISECAPP) += qcom_qseecom_uefisecapp.o
++obj-$(CONFIG_AIR4C_QSEE)	+= air4c_qsee.o
+ obj-$(CONFIG_QCOM_PAS)		+= qcom_pas.o
+ obj-$(CONFIG_QCOM_PAS_TEE)	+= qcom_pas_tee.o
+diff --git a/drivers/firmware/qcom/qcom_scm.c b/drivers/firmware/qcom/qcom_scm.c
+index b1a821d..2819601 100644
+--- a/drivers/firmware/qcom/qcom_scm.c
++++ b/drivers/firmware/qcom/qcom_scm.c
+@@ -2081,6 +2081,14 @@ static int qcom_scm_qseecom_call(const struct qcom_scm_desc *desc,
+ 	return 0;
+ }
+ 
++/* One QSEECOM call with its raw result. The caller handles incomplete ones. */
++int qcom_scm_qseecom_raw_call(const struct qcom_scm_desc *desc, struct qcom_scm_res *res)
++{
++	guard(mutex)(&qcom_scm_qseecom_call_lock);
++	return qcom_scm_call(__scm->dev, desc, res);
++}
++EXPORT_SYMBOL_GPL(qcom_scm_qseecom_raw_call);
++
+ /**
+  * qcom_scm_qseecom_get_version() - Query the QSEECOM version.
+  * @version: Pointer where the QSEECOM version will be stored.
+diff --git a/drivers/firmware/qcom/qcom_scm.h b/drivers/firmware/qcom/qcom_scm.h
+index cf90a56..7c3a344 100644
+--- a/drivers/firmware/qcom/qcom_scm.h
++++ b/drivers/firmware/qcom/qcom_scm.h
+@@ -84,6 +84,7 @@ int scm_legacy_call(struct device *dev, const struct qcom_scm_desc *desc,
+ 
+ struct qcom_tzmem_pool *qcom_scm_get_tzmem_pool(void);
+ int qcom_scm_shm_bridge_enable(struct device *scm_dev);
++int qcom_scm_qseecom_raw_call(const struct qcom_scm_desc *desc, struct qcom_scm_res *res);
+ 
+ #define QCOM_SCM_SVC_BOOT		0x01
+ #define QCOM_SCM_BOOT_SET_ADDR		0x01

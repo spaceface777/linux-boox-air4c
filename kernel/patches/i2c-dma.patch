@@ -1,0 +1,81 @@
+I2C over GPI DMA: fix a leak on reads, and release the channels for kexec
+
+diff --git a/drivers/dma/qcom/gpi.c b/drivers/dma/qcom/gpi.c
+index d3c3d0f..aa007ad 100644
+--- a/drivers/dma/qcom/gpi.c
++++ b/drivers/dma/qcom/gpi.c
+@@ -910,6 +910,40 @@ exit_irq:
+ 	return IRQ_HANDLED;
+ }
+ 
++/*
++ * An I2C read queues a "go" command on TX and the data on RX, but only RX
++ * reports completion. Retire the TX command too, or its ring fills up.
++ */
++static void gpi_complete_read_go(struct gchan *rx)
++{
++	struct gchan *tx = &rx->gpii->gchan[GPI_TX_CHAN];
++	struct virt_dma_desc *vd;
++	struct gpi_desc *desc;
++	struct gpi_tre *go;
++
++	if (rx->chid != GPI_RX_CHAN || rx->protocol != QCOM_GPI_I2C)
++		return;
++
++	guard(spinlock_irqsave)(&tx->vc.lock);
++	vd = vchan_next_desc(&tx->vc);
++	if (!vd || !list_is_singular(&tx->vc.desc_issued))
++		return;
++	desc = to_gpi_desc(vd);
++	if (!desc->num_tre || desc->db != tx->ch_ring.wp)
++		return;
++	go = &desc->tre[desc->num_tre - 1];
++	if (FIELD_GET(TRE_FLAGS_TYPE, go->dword[3]) != TRE_TYPE_GO ||
++	    FIELD_GET(TRE_I2C_GO_CMD, go->dword[0]) != I2C_READ ||
++	    !(go->dword[3] & TRE_FLAGS_LINK) ||
++	    (go->dword[3] & (TRE_FLAGS_IEOT | TRE_FLAGS_IEOB)))
++		return;
++
++	tx->ch_ring.rp = desc->db;
++	list_del(&vd->node);
++	dma_cookie_complete(&vd->tx);
++	kfree(desc);
++}
++
+ /* process DMA Immediate completion data events */
+ static void gpi_process_imed_data_event(struct gchan *gchan,
+ 					struct immediate_data_event *imed_event)
+@@ -981,6 +1015,8 @@ static void gpi_process_imed_data_event(struct gchan *gchan,
+ 		result.result = DMA_TRANS_NOERROR;
+ 	result.residue = gpi_desc->len - imed_event->length;
+ 
++	if (result.result == DMA_TRANS_NOERROR)
++		gpi_complete_read_go(gchan);
+ 	dma_cookie_complete(&vd->tx);
+ 	dmaengine_desc_get_callback_invoke(&vd->tx, &result);
+ 
+@@ -1058,6 +1094,9 @@ static void gpi_process_xfer_compl_event(struct gchan *gchan,
+ 		result.result = DMA_TRANS_NOERROR;
+ 	}
+ 	result.residue = gpi_desc->len - compl_event->length;
++
++	if (result.result == DMA_TRANS_NOERROR)
++		gpi_complete_read_go(gchan);
+ 	dev_dbg(gpii->gpi_dev->dev, "Residue %d\n", result.residue);
+ 
+ 	dma_cookie_complete(&vd->tx);
+diff --git a/drivers/i2c/busses/i2c-qcom-geni.c b/drivers/i2c/busses/i2c-qcom-geni.c
+index 762505f..acc44db 100644
+--- a/drivers/i2c/busses/i2c-qcom-geni.c
++++ b/drivers/i2c/busses/i2c-qcom-geni.c
+@@ -1271,6 +1271,10 @@ static void geni_i2c_shutdown(struct platform_device *pdev)
+ 
+ 	/* Make client i2c transfers start failing */
+ 	i2c_mark_adapter_suspended(&gi2c->adap);
++
++	/* DMA channels stay allocated across kexec unless we give them back. */
++	if (gi2c->gpi_mode)
++		release_gpi_dma(gi2c);
+ }
+ 
+ static int geni_i2c_runtime_suspend(struct device *dev)

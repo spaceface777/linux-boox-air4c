@@ -1,0 +1,818 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * BOOX Note Air 4C (Qualcomm SM6350)
+ *
+ * Voltages, pins and limits are the ones the vendor kernel uses.
+ */
+/dts-v1/;
+
+/* The PMIC addresses on the SPMI bus, used by the PMIC includes */
+#define PM7250B_SID 2
+#define PM7250B_SID1 3
+#define PMK8350_SID 6
+
+#include <dt-bindings/firmware/qcom,scm.h>
+#include <dt-bindings/iio/qcom,spmi-adc7-pmk8350.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/phy/phy-qcom-qusb2.h>
+#include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+
+#include "sm6350.dtsi"
+#include "pm6150l.dtsi"
+#include "pm6350.dtsi"
+#include "pm7250b.dtsi"
+#include "pmk8350.dtsi"
+
+/ {
+	model = "BOOX Note Air 4C";
+	compatible = "onyx,note-air-4c", "qcom,sm6350";
+	chassis-type = "tablet";
+	/* The bootloader picks the tree by these. */
+	qcom,msm-id = <434 0x10000>, <459 0x10000>;
+	qcom,board-id = <0 0>;
+
+	chosen { };
+
+	battery: battery {
+		compatible = "simple-battery";
+		/* Design capacity as stock Android reports it (charge_full_design). */
+		charge-full-design-microamp-hours = <3848000>;
+		voltage-min-design-microvolt = <3300000>;
+		voltage-max-design-microvolt = <4450000>;
+		constant-charge-voltage-max-microvolt = <4450000>;
+		constant-charge-current-max-microamp = <2000000>;
+		charge-term-current-microamp = <150000>;
+		ocv-capacity-celsius = <(-10) 0 10 25 40 50>;
+		ocv-capacity-table-0 = <4440000 100
+			4406500 98 4376400 96 4350400 94 4328000 92
+			4305700 90 4282700 88 4259300 86 4234800 84
+			4209200 82 4185100 80 4163200 78 4141600 76
+			4120200 74 4098700 72 4076500 70 4053600 68
+			4029400 66 4001800 64 3973600 62 3949900 60
+			3929200 58 3909800 56 3890700 54 3872600 52
+			3855100 50 3838300 48 3826300 46 3818500 44
+			3811800 42 3805200 40 3799000 38 3792900 36
+			3786900 34 3780700 32 3773800 30 3766300 28
+			3758100 26 3749200 24 3740100 22 3730800 20
+			3721200 18 3711300 16 3701300 14 3690700 12
+			3678900 10 3673100 9 3666000 8 3656700 7
+			3638400 6 3607000 5 3560100 4 3494200 3
+			3400100 2 3246400 1 2806800 0>;
+		ocv-capacity-table-1 = <4439500 100
+			4410900 98 4384800 96 4361800 94 4341500 92
+			4320500 90 4297500 88 4273800 86 4249900 84
+			4225600 82 4201800 80 4178400 78 4155400 76
+			4132300 74 4109500 72 4088200 70 4068900 68
+			4047800 66 4020600 64 3991300 62 3967300 60
+			3946600 58 3927400 56 3908800 54 3891600 52
+			3875900 50 3861500 48 3848100 46 3835400 44
+			3823800 42 3812800 40 3802800 38 3795600 36
+			3790300 34 3785600 32 3780800 30 3776000 28
+			3770300 26 3763800 24 3755800 22 3745300 20
+			3732400 18 3716100 16 3701400 14 3689600 12
+			3681200 10 3677800 9 3673600 8 3667600 7
+			3653200 6 3620600 5 3569900 4 3503700 3
+			3411000 2 3260700 1 2857400 0>;
+		ocv-capacity-table-2 = <4439000 100
+			4413400 98 4389600 96 4367900 94 4348100 92
+			4327400 90 4304700 88 4281100 86 4257300 84
+			4232900 82 4208900 80 4185100 78 4161700 76
+			4138800 74 4116400 72 4094800 70 4074000 68
+			4053100 66 4032000 64 4010300 62 3985700 60
+			3958900 58 3935400 56 3915700 54 3898200 52
+			3882800 50 3869200 48 3856600 46 3845000 44
+			3834200 42 3824400 40 3815100 38 3805900 36
+			3796700 34 3788600 32 3782200 30 3776200 28
+			3770200 26 3764000 24 3756500 22 3746700 20
+			3735000 18 3720800 16 3704900 14 3691900 12
+			3685600 10 3683400 9 3680800 8 3675500 7
+			3660500 6 3622200 5 3567800 4 3496400 3
+			3395800 2 3235700 1 2801600 0>;
+		ocv-capacity-table-3 = <4434000 100
+			4409800 98 4386700 96 4365200 94 4345000 92
+			4324100 90 4301400 88 4277900 86 4254400 84
+			4230500 82 4206900 80 4183300 78 4160200 76
+			4137300 74 4114800 72 4093000 70 4071900 68
+			4051200 66 4031700 64 4012100 62 3990300 60
+			3966000 58 3942900 56 3921200 54 3901500 52
+			3886000 50 3872800 48 3860800 46 3849600 44
+			3839200 42 3829600 40 3820700 38 3812200 36
+			3804200 34 3796200 32 3788200 30 3780000 28
+			3770700 26 3760500 24 3750300 22 3740900 20
+			3730200 18 3716500 16 3700300 14 3690400 12
+			3686900 10 3685200 9 3682500 8 3676900 7
+			3655900 6 3614000 5 3558000 4 3485300 3
+			3383100 2 3224100 1 2870600 0>;
+		ocv-capacity-table-4 = <4433000 100
+			4409200 98 4386500 96 4365000 94 4344700 92
+			4323800 90 4301300 88 4278200 86 4254800 84
+			4230900 82 4207300 80 4183700 78 4160600 76
+			4137900 74 4115700 72 4094000 70 4072700 68
+			4052000 66 4032500 64 4013100 62 3992700 60
+			3971400 58 3949700 56 3925900 54 3904100 52
+			3888400 50 3875700 48 3864000 46 3853000 44
+			3842800 42 3833300 40 3824300 38 3816100 36
+			3808700 34 3800500 32 3790500 30 3779700 28
+			3768700 26 3757600 24 3746800 22 3737100 20
+			3726100 18 3712500 16 3697200 14 3687400 12
+			3684900 10 3683100 9 3680900 8 3675800 7
+			3655300 6 3613900 5 3559400 4 3488700 3
+			3389800 2 3237700 1 2890600 0>;
+		ocv-capacity-table-5 = <4432000 100
+			4408100 98 4385200 96 4363700 94 4343300 92
+			4322300 90 4299900 88 4276900 86 4253600 84
+			4229800 82 4206200 80 4182700 78 4159600 76
+			4136800 74 4114500 72 4092800 70 4071700 68
+			4051200 66 4031700 64 4012500 62 3992500 60
+			3971900 58 3950600 56 3926700 54 3904700 52
+			3889000 50 3876400 48 3864600 46 3853400 44
+			3843000 42 3833600 40 3824800 38 3816500 36
+			3808800 34 3800000 32 3788400 30 3775700 28
+			3764100 26 3753000 24 3742400 22 3732900 20
+			3721700 18 3707700 16 3692400 14 3682900 12
+			3680300 10 3678400 9 3676000 8 3670600 7
+			3647700 6 3605400 5 3550900 4 3479300 3
+			3380200 2 3224700 1 2883000 0>;
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-0 = <&hall_default>;
+		pinctrl-names = "default";
+
+		/* Hall sensor: closed by the magnet in the folio cover */
+		switch-lid {
+			label = "hall";
+			gpios = <&tlmm 99 GPIO_ACTIVE_LOW>;
+			linux,input-type = <EV_SW>;
+			linux,code = <SW_LID>;
+			debounce-interval = <15>;
+			wakeup-source;
+		};
+	};
+
+	/* The sensor itself is on an SPI bus that belongs to TrustZone. */
+	fingerprint {
+		compatible = "onyx,note-air-4c-fingerprint";
+		interrupts-extended = <&tlmm 17 IRQ_TYPE_EDGE_RISING>;
+	};
+
+	/* Load switch for the frontlight and the speaker amplifiers */
+	onyx_vsys: regulator-onyx-vsys {
+		compatible = "regulator-fixed";
+		regulator-name = "onyx_vsys";
+		regulator-min-microvolt = <4000000>;
+		regulator-max-microvolt = <4000000>;
+		gpio = <&tlmm 33 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-always-on;
+		pinctrl-0 = <&onyx_vsys_en>;
+		pinctrl-names = "default";
+	};
+
+	pen_vdd: regulator-pen-vdd {
+		compatible = "regulator-fixed";
+		regulator-name = "pen_vdd";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&tlmm 10 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&vreg_l5a>;
+		startup-delay-us = <10000>;
+	};
+
+	pen_vcc: regulator-pen-vcc {
+		compatible = "regulator-fixed";
+		regulator-name = "pen_vcc";
+		regulator-min-microvolt = <3000000>;
+		regulator-max-microvolt = <3000000>;
+		gpio = <&tlmm 49 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&vreg_l6a>;
+		startup-delay-us = <10000>;
+	};
+
+	ts_vdd: regulator-ts-vdd {
+		compatible = "regulator-fixed";
+		regulator-name = "ts_vdd";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&tlmm 88 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&vreg_l5a>;
+	};
+
+	ts_vcc: regulator-ts-vcc {
+		compatible = "regulator-fixed";
+		regulator-name = "ts_vcc";
+		regulator-min-microvolt = <3000000>;
+		regulator-max-microvolt = <3000000>;
+		gpio = <&tlmm 89 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&vreg_l6a>;
+	};
+};
+
+/* Memory */
+
+&reserved_memory {
+	/delete-node/ ramoops@ffc00000;
+
+	/* Same place as Android's, so either system can read the other's log */
+	ramoops@bc880000 {
+		compatible = "ramoops";
+		reg = <0 0xbc880000 0 0x40000>;
+		record-size = <0x20000>;
+		console-size = <0x20000>;
+	};
+
+	memory@bc8c0000 {
+		reg = <0 0xbc8c0000 0 0x40000>;
+		no-map;
+	};
+
+	/* Modem file system; 2.5 MiB plus a guard page on each side */
+	rmtfs-mem@f2700000 {
+		compatible = "qcom,rmtfs-mem";
+		reg = <0 0xf2700000 0 0x282000>;
+		no-map;
+		qcom,use-guard-pages;
+		qcom,client-id = <1>;
+		qcom,vmid = <QCOM_SCM_VMID_MSS_MSA>;
+	};
+};
+
+/* Rounded up to a whole page; the GPU's memory starts inside the last one */
+&pil_ipa_gsi_mem {
+	reg = <0 0x8b710000 0 0x8000>;
+};
+
+/* Not tested on this device yet */
+&soc {
+	watchdog@17c10000 {
+		status = "disabled";
+	};
+
+	timer@17c20000 {
+		status = "disabled";
+	};
+};
+
+/* Regulators */
+
+&apps_rsc {
+	regulators-0 {
+		compatible = "qcom,pm6350-rpmh-regulators";
+		qcom,pmic-id = "a";
+
+		vreg_l2a: ldo2 {
+			regulator-name = "vreg_l2a";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-always-on;
+		};
+
+		vreg_l3a: ldo3 {
+			regulator-name = "vreg_l3a";
+			regulator-min-microvolt = <3075000>;
+			regulator-max-microvolt = <3080000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-always-on;
+		};
+
+		vreg_l4a: ldo4 {
+			regulator-name = "vreg_l4a";
+			regulator-min-microvolt = <352000>;
+			regulator-max-microvolt = <352000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* Frontlight, touch, pen and TCON I/O */
+		vreg_l5a: ldo5 {
+			regulator-name = "vreg_l5a";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-always-on;
+		};
+
+		vreg_l6a: ldo6 {
+			regulator-name = "vreg_l6a";
+			regulator-min-microvolt = <3000000>;
+			regulator-max-microvolt = <3000000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l7a: ldo7 {
+			regulator-name = "vreg_l7a";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l12a: ldo12 {
+			regulator-name = "vreg_l12a";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l16a: ldo16 {
+			regulator-name = "vreg_l16a";
+			regulator-min-microvolt = <880000>;
+			regulator-max-microvolt = <880000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l18a: ldo18 {
+			regulator-name = "vreg_l18a";
+			regulator-min-microvolt = <880000>;
+			regulator-max-microvolt = <880000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-always-on;
+		};
+
+		vreg_l22a: ldo22 {
+			regulator-name = "vreg_l22a";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-always-on;
+		};
+	};
+
+	regulators-1 {
+		compatible = "qcom,pm6150l-rpmh-regulators";
+		qcom,pmic-id = "e";
+
+		vreg_l2e: ldo2 {
+			regulator-name = "vreg_l2e";
+			regulator-min-microvolt = <1224000>;
+			regulator-max-microvolt = <1224000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l3e: ldo3 {
+			regulator-name = "vreg_l3e";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l7e: ldo7 {
+			regulator-name = "vreg_l7e";
+			regulator-min-microvolt = <2952000>;
+			regulator-max-microvolt = <2952000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l10e: ldo10 {
+			regulator-name = "vreg_l10e";
+			regulator-min-microvolt = <3000000>;
+			regulator-max-microvolt = <3000000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* Hall sensor and Wi-Fi */
+		vreg_l11e: ldo11 {
+			regulator-name = "vreg_l11e";
+			regulator-min-microvolt = <3000000>;
+			regulator-max-microvolt = <3000000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-always-on;
+		};
+	};
+};
+
+/* Pins */
+
+&tlmm {
+	/* TrustZone's fingerprint SPI, and the SPI bus that programs the TCON */
+	gpio-reserved-ranges = <13 4>, <45 2>, <56 2>;
+
+	fingerprint-reset-hog {
+		gpio-hog;
+		gpios = <18 (GPIO_ACTIVE_HIGH | GPIO_PULL_DISABLE)>;
+		output-high;
+		line-name = "fp-reset";
+	};
+
+	hall_default: hall-default-state {
+		pins = "gpio99";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	onyx_vsys_en: onyx-vsys-en-state {
+		pins = "gpio33";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	fl_warm_en: fl-warm-en-state {
+		pins = "gpio73";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	fl_white_en: fl-white-en-state {
+		pins = "gpio11";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	pen_default: pen-default-state {
+		pins = "gpio10", "gpio49", "gpio52", "gpio54";
+		function = "gpio";
+		drive-strength = <4>;
+		bias-pull-up;
+	};
+
+	ts_default: ts-default-state {
+		pins = "gpio21", "gpio22", "gpio88", "gpio89";
+		function = "gpio";
+		drive-strength = <4>;
+		bias-pull-up;
+	};
+
+	tcon_default: tcon-default-state {
+		pins = "gpio8", "gpio9", "gpio38", "gpio58", "gpio96", "gpio97", "gpio122";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};
+
+&pm6150l_gpios {
+	receiver_reset: receiver-reset-state {
+		pins = "gpio9";
+		function = "func1";
+		power-source = <1>;
+		qcom,drive-strength = <2>;
+		bias-disable;
+		output-low;
+	};
+};
+
+/* I2C devices */
+
+&gpi_dma0 {
+	status = "okay";
+};
+
+&gpi_dma1 {
+	status = "okay";
+};
+
+&qupv3_id_0 {
+	status = "okay";
+};
+
+&qupv3_id_1 {
+	status = "okay";
+};
+
+&i2c0 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	/* Wacom pen */
+	digitizer@9 {
+		compatible = "hid-over-i2c";
+		reg = <0x9>;
+		hid-descr-addr = <0x1>;
+		interrupts-extended = <&tlmm 52 IRQ_TYPE_LEVEL_LOW>;
+		vdd-supply = <&pen_vcc>;
+		vddl-supply = <&pen_vdd>;
+		reset-gpios = <&tlmm 54 GPIO_ACTIVE_LOW>;
+		post-power-on-delay-ms = <10>;
+		post-reset-deassert-delay-ms = <100>;
+		pinctrl-0 = <&pen_default>;
+		pinctrl-names = "default";
+	};
+};
+
+&i2c7 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	panel@34 {
+		compatible = "onyx,note-air-4c-tcon";
+		reg = <0x34>;
+		/* Used in portrait, scanned out in landscape */
+		rotation = <270>;
+		pinctrl-0 = <&tcon_default>;
+		pinctrl-1 = <&tcon_default &receiver_reset>;
+		pinctrl-names = "default", "receiver";
+		vdd1v8-supply = <&vreg_l5a>;
+		vdd1v2-supply = <&vreg_l3e>;
+		done-gpios = <&tlmm 8 GPIO_ACTIVE_HIGH>;
+		program-gpios = <&tlmm 38 GPIO_ACTIVE_LOW>;
+		standby-gpios = <&tlmm 96 GPIO_ACTIVE_LOW>;
+		reset-gpios = <&tlmm 122 GPIO_ACTIVE_LOW>;
+		power-gpios = <&tlmm 97 GPIO_ACTIVE_HIGH>;
+		core-gpios = <&tlmm 58 GPIO_ACTIVE_HIGH>;
+		panel-reset-gpios = <&pm6150l_gpios 9 GPIO_ACTIVE_LOW>;
+
+		port {
+			tcon_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&i2c8 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	touchscreen@24 {
+		compatible = "cypress,tt21000";
+		reg = <0x24>;
+		interrupts-extended = <&tlmm 22 IRQ_TYPE_LEVEL_LOW>;
+		vdd-supply = <&ts_vcc>;
+		vddio-supply = <&ts_vdd>;
+		reset-gpios = <&tlmm 21 GPIO_ACTIVE_LOW>;
+		touchscreen-inverted-y;
+		pinctrl-0 = <&ts_default>;
+		pinctrl-names = "default";
+	};
+};
+
+/* Frontlight. The vendor kernel swaps the two names, and stops at 217. */
+&i2c10 {
+	clock-frequency = <100000>;
+	status = "okay";
+
+	backlight@36 {
+		compatible = "ti,lm3630a";
+		reg = <0x36>;
+		enable-gpios = <&tlmm 11 GPIO_ACTIVE_HIGH>;
+		pinctrl-0 = <&fl_white_en>;
+		pinctrl-names = "default";
+		ti,boost-control = <0x7d>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		led@0 {
+			reg = <0>;
+			led-sources = <0 1>;
+			label = "frontlight-white";
+			default-brightness = <0>;
+			max-brightness = <217>;
+		};
+	};
+
+	backlight@38 {
+		compatible = "ti,lm3630a";
+		reg = <0x38>;
+		enable-gpios = <&tlmm 73 GPIO_ACTIVE_HIGH>;
+		pinctrl-0 = <&fl_warm_en>;
+		pinctrl-names = "default";
+		ti,boost-control = <0x7d>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		led@0 {
+			reg = <0>;
+			led-sources = <0 1>;
+			label = "frontlight-warm";
+			default-brightness = <0>;
+			max-brightness = <217>;
+		};
+	};
+};
+
+/* Display and GPU */
+
+&mdss {
+	status = "okay";
+};
+
+&mdss_dsi0 {
+	vdda-supply = <&vreg_l22a>;
+	status = "okay";
+};
+
+&mdss_dsi0_out {
+	remote-endpoint = <&tcon_in>;
+	data-lanes = <0 1 2 3>;
+};
+
+&mdss_dsi0_phy {
+	vdds-supply = <&vreg_l18a>;
+	status = "okay";
+};
+
+&gpu {
+	status = "okay";
+};
+
+&gpu_zap_shader {
+	firmware-name = "qcom/sm6350/onyx/air4c/a615_zap.mdt";
+};
+
+/* Storage */
+
+&ufs_mem_hc {
+	reset-gpios = <&tlmm 156 GPIO_ACTIVE_LOW>;
+	vcc-supply = <&vreg_l7e>;
+	vcc-max-microamp = <800000>;
+	vccq2-supply = <&vreg_l12a>;
+	vccq2-max-microamp = <800000>;
+	status = "okay";
+};
+
+&ufs_mem_phy {
+	vdda-phy-supply = <&vreg_l18a>;
+	vdda-pll-supply = <&vreg_l22a>;
+	status = "okay";
+};
+
+/* USB: high speed, device mode only */
+
+&usb_1 {
+	qcom,select-utmi-as-pipe-clk;
+	status = "okay";
+};
+
+&usb_1_dwc3 {
+	/delete-property/ usb-role-switch;
+	dr_mode = "peripheral";
+	maximum-speed = "high-speed";
+	phys = <&usb_1_hsphy>;
+	phy-names = "usb2-phy";
+	/delete-node/ ports;
+};
+
+&usb_1_hsphy {
+	qcom,imp-res-offset-value = <8>;
+	qcom,bias-ctrl-value = <0x22>;
+	qcom,charge-ctrl-value = <3>;
+	qcom,hstx-trim-value = <QUSB2_V2_HSTX_TRIM_23_4_MA>;
+	qcom,preemphasis-level = <QUSB2_V2_PREEMPHASIS_5_PERCENT>;
+	qcom,preemphasis-width = <QUSB2_V2_PREEMPHASIS_WIDTH_HALF_BIT>;
+	vdd-supply = <&vreg_l18a>;
+	vdda-pll-supply = <&vreg_l2a>;
+	vdda-phy-dpdm-supply = <&vreg_l3a>;
+	status = "okay";
+};
+
+/* Not used for USB, but the display clocks need it */
+&usb_1_qmpphy {
+	vdda-phy-supply = <&vreg_l16a>;
+	vdda-pll-supply = <&vreg_l22a>;
+	status = "okay";
+};
+
+&usb_1_qmpphy_usb_ss_in {
+	/delete-property/ remote-endpoint;
+};
+
+/* Sensors (accelerometer) and Wi-Fi run on these processors */
+
+&adsp {
+	firmware-name = "qcom/sm6350/onyx/air4c/adsp.mdt";
+	status = "okay";
+};
+
+&mpss {
+	firmware-name = "qcom/sm6350/onyx/air4c/modem.mdt";
+	status = "okay";
+};
+
+&wifi {
+	vdd-0.8-cx-mx-supply = <&vreg_l4a>;
+	vdd-1.8-xo-supply = <&vreg_l7a>;
+	vdd-1.3-rfa-supply = <&vreg_l2e>;
+	vdd-3.3-ch0-supply = <&vreg_l10e>;
+	vdd-3.3-ch1-supply = <&vreg_l11e>;
+	firmware-name = "air4c";
+	qcom,calibration-variant = "Onyx_NoteAir4C";
+	status = "okay";
+};
+
+/* Charger, fuel gauge and the other PMIC functions */
+
+&spmi_bus {
+	pmic@2 {
+		pm7250b_charger: charger@1000 {
+			compatible = "qcom,pm7250b-charger", "qcom,pm8150b-charger";
+			reg = <0x1000>;
+			interrupts = <0x2 0x13 0x4 IRQ_TYPE_EDGE_BOTH>,
+				     <0x2 0x12 0x2 IRQ_TYPE_EDGE_BOTH>,
+				     <0x2 0x16 0x1 IRQ_TYPE_EDGE_RISING>,
+				     <0x2 0x13 0x7 IRQ_TYPE_EDGE_RISING>;
+			interrupt-names = "usb-plugin", "bat-ov", "wdog-bark", "usbin-icl-change";
+			io-channels = <&pm7250b_adc ADC5_USB_IN_I>,
+				      <&pm7250b_adc ADC5_USB_IN_V_16>,
+				      <&pm7250b_adc ADC5_VBAT_SNS>;
+			io-channel-names = "usbin_i", "usbin_v", "vbat";
+			monitored-battery = <&battery>;
+		};
+
+		fuel-gauge@4800 {
+			compatible = "qcom,pm7250b-qg";
+			reg = <0x4800>;
+			interrupts = <0x2 0x48 0x0 IRQ_TYPE_EDGE_BOTH>,
+				     <0x2 0x48 0x3 IRQ_TYPE_EDGE_RISING>,
+				     <0x2 0x48 0x4 IRQ_TYPE_EDGE_RISING>;
+			interrupt-names = "batt-missing", "fifo-done", "good-ocv";
+			nvmem = <&pm7250b_sdam_2>;
+			monitored-battery = <&battery>;
+			power-supplies = <&pm7250b_charger>;
+		};
+
+		/* Holds the capacity Android's fuel gauge has learned */
+		pm7250b_sdam_2: nvram@b100 {
+			compatible = "qcom,spmi-sdam";
+			reg = <0xb100>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			ranges = <0 0xb100 0x100>;
+			read-only;
+		};
+	};
+};
+
+&pmk8350_rtc {
+	status = "okay";
+};
+
+/* These drivers would change the PMICs' power-off and overheating setup */
+&pmk8350_pon {
+	status = "disabled";
+};
+
+&pm6150l_temp {
+	status = "disabled";
+};
+
+&pm6350_temp {
+	status = "disabled";
+};
+
+&pm7250b_temp {
+	status = "disabled";
+};
+
+/* Thermistors */
+
+&pm6150l_adc {
+	channel@4d {
+		reg = <ADC5_AMUX_THM1_100K_PU>;
+		label = "pa_therm2";
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		qcom,ratiometric;
+	};
+
+	channel@4e {
+		reg = <ADC5_AMUX_THM2_100K_PU>;
+		label = "msm_therm";
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		qcom,ratiometric;
+	};
+
+	channel@4f {
+		reg = <ADC5_AMUX_THM3_100K_PU>;
+		label = "pa_therm1";
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		qcom,ratiometric;
+	};
+};
+
+&pm7250b_adc {
+	channel@4d {
+		reg = <ADC5_AMUX_THM1_100K_PU>;
+		label = "charger_skin_therm";
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		qcom,ratiometric;
+	};
+
+	channel@4f {
+		reg = <ADC5_AMUX_THM3_100K_PU>;
+		label = "conn_therm";
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		qcom,ratiometric;
+	};
+};
+
+&pmk8350_vadc {
+	channel@644 {
+		reg = <PMK8350_ADC7_AMUX_THM1_100K_PU>;
+		label = "xo_therm";
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		qcom,ratiometric;
+	};
+};

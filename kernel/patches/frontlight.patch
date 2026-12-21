@@ -1,0 +1,38 @@
+lm3630a: boost control setting from the device tree
+
+diff --git a/drivers/video/backlight/lm3630a_bl.c b/drivers/video/backlight/lm3630a_bl.c
+index 83cd116..51b94ca 100644
+--- a/drivers/video/backlight/lm3630a_bl.c
++++ b/drivers/video/backlight/lm3630a_bl.c
+@@ -50,6 +50,7 @@ struct lm3630a_chip {
+ 	struct backlight_device *bleda;
+ 	struct backlight_device *bledb;
+ 	struct gpio_desc *enable_gpio;
++	u32 boost;
+ 	struct regmap *regmap;
+ 	struct pwm_device *pwmd;
+ 	struct pwm_state pwmd_state;
+@@ -92,7 +93,7 @@ static int lm3630a_chip_init(struct lm3630a_chip *pchip)
+ 	/* set Cofig. register */
+ 	rval |= lm3630a_update(pchip, REG_CONFIG, 0x07, pdata->pwm_ctrl);
+ 	/* set boost control */
+-	rval |= lm3630a_write(pchip, REG_BOOST, 0x38);
++	rval |= lm3630a_write(pchip, REG_BOOST, pchip->boost);
+ 	/* set current A */
+ 	rval |= lm3630a_update(pchip, REG_I_A, 0x1F, 0x1F);
+ 	/* set current B */
+@@ -536,6 +537,14 @@ static int lm3630a_probe(struct i2c_client *client)
+ 	}
+ 	pchip->pdata = pdata;
+ 
++	/* Boost control register: reset default unless the board sets it. */
++	pchip->boost = 0x38;
++	device_property_read_u32(&client->dev, "ti,boost-control", &pchip->boost);
++	if (pchip->boost > 0x7f) {
++		dev_err(&client->dev, "invalid ti,boost-control 0x%x\n", pchip->boost);
++		return -EINVAL;
++	}
++
+ 	pchip->enable_gpio = devm_gpiod_get_optional(&client->dev, "enable",
+ 						GPIOD_OUT_HIGH);
+ 	if (IS_ERR(pchip->enable_gpio))

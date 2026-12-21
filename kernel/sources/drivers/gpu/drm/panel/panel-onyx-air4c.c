@@ -1,0 +1,333 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * BOOX Note Air 4C: E Ink panel behind an FPGA timing controller (TCON).
+ *
+ * The TCON takes a plain DSI video stream and drives the E Ink waveforms by
+ * itself. It is controlled over I2C and keeps the image without video.
+ */
+#include <linux/delay.h>
+#include <linux/gpio/consumer.h>
+#include <linux/i2c.h>
+#include <linux/iopoll.h>
+#include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/of_graph.h>
+#include <linux/pinctrl/consumer.h>
+#include <linux/pm.h>
+#include <linux/regulator/consumer.h>
+
+#include <drm/drm_connector.h>
+#include <drm/drm_mipi_dsi.h>
+#include <drm/drm_modes.h>
+#include <drm/drm_of.h>
+#include <drm/drm_panel.h>
+#include <drm/drm_probe_helper.h>
+
+#define REG_FULL_REFRESH	0x01	/* write 0: one flashing refresh */
+#define REG_DISPLAY_MODE	0x06	/* 1: refresh on its own when the image changes */
+#define REG_UI_MODE		0x07
+#define REG_PM_STATE		0x20	/* 0: standby */
+
+#define STANDBY_MIN_MS		2000	/* before the supplies may go off */
+
+struct air4c {
+	struct drm_panel panel;
+	struct mipi_dsi_device *dsi;
+	struct i2c_client *client;
+	struct regulator_bulk_data supplies[2];
+	struct gpio_desc *done, *program, *standby, *reset, *power, *core, *panel_reset;
+	struct pinctrl *pinctrl;
+	struct pinctrl_state *receiver;
+	enum drm_panel_orientation orientation;
+
+	struct mutex lock;	/* the state below */
+	bool powered;
+	bool video;
+	unsigned long standby_since;
+};
+
+static struct air4c *to_air4c(struct drm_panel *panel)
+{
+	return container_of(panel, struct air4c, panel);
+}
+
+static void air4c_power_off(struct air4c *p)
+{
+	gpiod_set_value_cansleep(p->reset, 1);
+	fsleep(1000);
+	gpiod_set_value_cansleep(p->core, 0);
+	fsleep(1000);
+	gpiod_set_value_cansleep(p->power, 0);
+	fsleep(1000);
+	regulator_bulk_disable(ARRAY_SIZE(p->supplies), p->supplies);
+	p->powered = false;
+}
+
+static int air4c_power_on(struct air4c *p)
+{
+	int done, ret;
+
+	ret = regulator_bulk_enable(ARRAY_SIZE(p->supplies), p->supplies);
+	if (ret)
+		return ret;
+	p->powered = true;
+
+	fsleep(1000);
+	gpiod_direction_output(p->reset, 1);
+	gpiod_direction_output(p->program, 0);
+	gpiod_direction_output(p->standby, 0);
+	gpiod_direction_output(p->power, 1);
+	fsleep(1000);
+	gpiod_direction_output(p->core, 1);
+	fsleep(4000);
+	gpiod_set_value_cansleep(p->reset, 0);
+
+	/* The FPGA loads its image from its own flash. */
+	msleep(250);
+	ret = read_poll_timeout(gpiod_get_value_cansleep, done, done, 50000,
+				5000000, false, p->done);
+	if (!ret && done < 0)
+		ret = done;
+	if (!ret) {
+		msleep(5);
+		ret = i2c_smbus_write_byte_data(p->client, REG_UI_MODE, 0x20);
+	}
+	if (ret)
+		air4c_power_off(p);
+	return ret;
+}
+
+static int air4c_prepare(struct drm_panel *panel)
+{
+	struct air4c *p = to_air4c(panel);
+	int ret;
+
+	guard(mutex)(&p->lock);
+	if (p->powered) {
+		msleep(500);
+		gpiod_set_value_cansleep(p->standby, 0);
+	} else {
+		ret = air4c_power_on(p);
+		if (ret)
+			goto err;
+	}
+
+	/* The receiver reset pin may only be driven once the FPGA runs. */
+	ret = pinctrl_select_state(p->pinctrl, p->receiver);
+	if (ret)
+		goto err;
+	gpiod_direction_output(p->panel_reset, 0);
+	msleep(10);
+	gpiod_set_value_cansleep(p->panel_reset, 1);
+	msleep(10);
+	gpiod_set_value_cansleep(p->panel_reset, 0);
+	msleep(10);
+
+	ret = mipi_dsi_dcs_exit_sleep_mode(p->dsi);
+	if (ret < 0)
+		goto err;
+	msleep(255);
+	return 0;
+err:
+	dev_err(panel->dev, "TCON did not start: %d\n", ret);
+	return ret;
+}
+
+static int air4c_enable(struct drm_panel *panel)
+{
+	struct air4c *p = to_air4c(panel);
+	int ret;
+
+	msleep(100);
+	guard(mutex)(&p->lock);
+	ret = i2c_smbus_write_byte_data(p->client, REG_DISPLAY_MODE, 1);
+	p->video = !ret;
+	return ret;
+}
+
+/* Sleep-in needs running video, so it is sent here and not in unprepare. */
+static int air4c_disable(struct drm_panel *panel)
+{
+	struct air4c *p = to_air4c(panel);
+
+	guard(mutex)(&p->lock);
+	p->video = false;
+	i2c_smbus_write_byte_data(p->client, REG_DISPLAY_MODE, 0);
+	mipi_dsi_dcs_enter_sleep_mode(p->dsi);
+	msleep(150);
+	return 0;
+}
+
+static int air4c_unprepare(struct drm_panel *panel)
+{
+	struct air4c *p = to_air4c(panel);
+	int state;
+
+	guard(mutex)(&p->lock);
+	gpiod_set_value_cansleep(p->panel_reset, 1);
+	msleep(500);
+	gpiod_set_value_cansleep(p->standby, 1);
+	/* It often settles at 1 instead of 0; that is fine too. */
+	read_poll_timeout(i2c_smbus_read_byte_data, state, state <= 0, 50000,
+			  1000000, true, p->client, REG_PM_STATE);
+	p->standby_since = jiffies;
+	return 0;
+}
+
+static const struct drm_display_mode air4c_mode = {
+	.clock = 184119,
+	.hdisplay = 2480, .hsync_start = 2520, .hsync_end = 2540, .htotal = 2580,
+	.vdisplay = 1860, .vsync_start = 1870, .vsync_end = 1872, .vtotal = 1878,
+	.width_mm = 207,
+	.height_mm = 155,
+	.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
+};
+
+static int air4c_get_modes(struct drm_panel *panel, struct drm_connector *connector)
+{
+	drm_connector_set_panel_orientation(connector, to_air4c(panel)->orientation);
+	return drm_connector_helper_get_modes_fixed(connector, &air4c_mode);
+}
+
+static enum drm_panel_orientation air4c_get_orientation(struct drm_panel *panel)
+{
+	return to_air4c(panel)->orientation;
+}
+
+static const struct drm_panel_funcs air4c_funcs = {
+	.prepare = air4c_prepare,
+	.enable = air4c_enable,
+	.disable = air4c_disable,
+	.unprepare = air4c_unprepare,
+	.get_modes = air4c_get_modes,
+	.get_orientation = air4c_get_orientation,
+};
+
+/* Any write starts one full refresh, which clears ghosting. */
+static ssize_t refresh_store(struct device *dev, struct device_attribute *attr,
+			     const char *buf, size_t count)
+{
+	struct air4c *p = dev_get_drvdata(dev);
+	int ret;
+
+	guard(mutex)(&p->lock);
+	if (!p->video)
+		return -EHOSTDOWN;
+	ret = i2c_smbus_write_byte_data(p->client, REG_FULL_REFRESH, 0);
+	return ret ?: count;
+}
+static DEVICE_ATTR_WO(refresh);
+
+static struct attribute *air4c_attrs[] = {
+	&dev_attr_refresh.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(air4c);
+
+/* The panel is in standby by now. The next prepare powers it on again. */
+static int air4c_suspend(struct device *dev)
+{
+	struct air4c *p = dev_get_drvdata(dev);
+	unsigned long off_at;
+
+	guard(mutex)(&p->lock);
+	if (!p->powered || p->video)
+		return 0;
+	off_at = p->standby_since + msecs_to_jiffies(STANDBY_MIN_MS);
+	if (time_before(jiffies, off_at))
+		msleep(jiffies_to_msecs(off_at - jiffies));
+	air4c_power_off(p);
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(air4c_pm, air4c_suspend, NULL);
+
+static int air4c_probe(struct i2c_client *client)
+{
+	const struct mipi_dsi_device_info info = { .type = "air4c-tcon" };
+	struct device *dev = &client->dev;
+	struct mipi_dsi_host *host;
+	struct device_node *np;
+	struct air4c *p;
+	int ret;
+
+	np = of_graph_get_remote_node(dev->of_node, 0, 0);
+	if (!np)
+		return -ENODEV;
+	host = of_find_mipi_dsi_host_by_node(np);
+	of_node_put(np);
+	if (!host)
+		return -EPROBE_DEFER;
+
+	p = devm_drm_panel_alloc(dev, struct air4c, panel, &air4c_funcs,
+				 DRM_MODE_CONNECTOR_DSI);
+	if (IS_ERR(p))
+		return PTR_ERR(p);
+	p->client = client;
+	p->panel.prepare_prev_first = true;
+	mutex_init(&p->lock);
+	i2c_set_clientdata(client, p);
+
+	ret = drm_of_get_panel_orientation(dev->of_node, &p->orientation);
+	if (ret)
+		return ret;
+
+	p->supplies[0].supply = "vdd1v8";
+	p->supplies[1].supply = "vdd1v2";
+	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(p->supplies), p->supplies);
+	if (ret)
+		return ret;
+
+	p->pinctrl = devm_pinctrl_get(dev);
+	if (IS_ERR(p->pinctrl))
+		return PTR_ERR(p->pinctrl);
+	p->receiver = pinctrl_lookup_state(p->pinctrl, "receiver");
+	if (IS_ERR(p->receiver))
+		return PTR_ERR(p->receiver);
+
+	/* Leave the pins as the bootloader set them until power-on. */
+	p->done = devm_gpiod_get(dev, "done", GPIOD_IN);
+	p->program = devm_gpiod_get(dev, "program", GPIOD_ASIS);
+	p->standby = devm_gpiod_get(dev, "standby", GPIOD_ASIS);
+	p->reset = devm_gpiod_get(dev, "reset", GPIOD_ASIS);
+	p->power = devm_gpiod_get(dev, "power", GPIOD_ASIS);
+	p->core = devm_gpiod_get(dev, "core", GPIOD_ASIS);
+	p->panel_reset = devm_gpiod_get(dev, "panel-reset", GPIOD_ASIS);
+	if (IS_ERR(p->done) || IS_ERR(p->program) || IS_ERR(p->standby) ||
+	    IS_ERR(p->reset) || IS_ERR(p->power) || IS_ERR(p->core) ||
+	    IS_ERR(p->panel_reset))
+		return dev_err_probe(dev, -EPROBE_DEFER, "GPIOs not ready\n");
+
+	p->dsi = devm_mipi_dsi_device_register_full(dev, host, &info);
+	if (IS_ERR(p->dsi))
+		return PTR_ERR(p->dsi);
+	p->dsi->lanes = 4;
+	p->dsi->format = MIPI_DSI_FMT_RGB888;
+	p->dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_CLOCK_NON_CONTINUOUS;
+
+	ret = devm_drm_panel_add(dev, &p->panel);
+	if (ret)
+		return ret;
+	return devm_mipi_dsi_attach(dev, p->dsi);
+}
+
+static const struct of_device_id air4c_of_match[] = {
+	{ .compatible = "onyx,note-air-4c-tcon" },
+	{}
+};
+MODULE_DEVICE_TABLE(of, air4c_of_match);
+
+static struct i2c_driver air4c_driver = {
+	.driver = {
+		.name = "air4c-tcon",
+		.of_match_table = air4c_of_match,
+		.dev_groups = air4c_groups,
+		.suppress_bind_attrs = true,
+		.pm = pm_sleep_ptr(&air4c_pm),
+	},
+	.probe = air4c_probe,
+};
+module_i2c_driver(air4c_driver);
+
+MODULE_DESCRIPTION("BOOX Note Air 4C E Ink panel");
+MODULE_LICENSE("GPL");

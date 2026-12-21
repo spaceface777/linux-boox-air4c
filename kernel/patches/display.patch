@@ -1,0 +1,295 @@
+Display: E Ink panel driver, its pixel clock, takeover from the bootloader, and no video while idle
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys.h
+index 61b22d9..4e55eee 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys.h
+@@ -9,6 +9,7 @@
+ 
+ #include <drm/drm_writeback.h>
+ #include <linux/jiffies.h>
++#include <linux/workqueue.h>
+ 
+ #include "dpu_kms.h"
+ #include "dpu_hw_intf.h"
+@@ -198,6 +199,8 @@ struct dpu_encoder_phys {
+ 	wait_queue_head_t pending_kickoff_wq;
+ 	unsigned int irq[INTR_IDX_MAX];
+ 	bool has_intf_te;
++	struct delayed_work idle_work;
++	bool idle_stopped;
+ };
+ 
+ static inline int dpu_encoder_phys_inc_pending(struct dpu_encoder_phys *phys)
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c
+index 2ac517d..61b9cf1 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c
+@@ -30,6 +30,35 @@
+ #define to_dpu_encoder_phys_vid(x) \
+ 	container_of(x, struct dpu_encoder_phys_vid, base)
+ 
++/*
++ * E Ink keeps its image without video, so stop the stream when nothing has
++ * changed for a while. The next commit starts it again. One second leaves
++ * room for the TCON's own cleanup passes.
++ */
++#define IDLE_STOP_MS	1000
++
++static void dpu_encoder_phys_vid_idle_stop(struct work_struct *work)
++{
++	struct dpu_encoder_phys *phys_enc = container_of(to_delayed_work(work),
++			struct dpu_encoder_phys, idle_work);
++	struct dpu_hw_ctl *ctl = phys_enc->hw_ctl;
++	unsigned long lock_flags;
++
++	spin_lock_irqsave(phys_enc->enc_spinlock, lock_flags);
++	if (phys_enc->enable_state == DPU_ENC_ENABLED && !phys_enc->idle_stopped) {
++		if (atomic_read(&phys_enc->pending_kickoff_cnt) ||
++		    ctl->ops.get_flush_register(ctl)) {
++			/* A commit is still in flight. */
++			schedule_delayed_work(&phys_enc->idle_work,
++					      msecs_to_jiffies(IDLE_STOP_MS));
++		} else {
++			phys_enc->hw_intf->ops.enable_timing(phys_enc->hw_intf, 0);
++			phys_enc->idle_stopped = true;
++		}
++	}
++	spin_unlock_irqrestore(phys_enc->enc_spinlock, lock_flags);
++}
++
+ static bool dpu_encoder_phys_vid_is_master(
+ 		struct dpu_encoder_phys *phys_enc)
+ {
+@@ -601,6 +630,15 @@ static void dpu_encoder_phys_vid_disable(struct dpu_encoder_phys *phys_enc)
+ 		return;
+ 	}
+ 
++	cancel_delayed_work_sync(&phys_enc->idle_work);
++	if (phys_enc->idle_stopped) {
++		/* No vsync will come to wait for. */
++		phys_enc->idle_stopped = false;
++		dpu_encoder_helper_phys_cleanup(phys_enc);
++		phys_enc->enable_state = DPU_ENC_DISABLED;
++		return;
++	}
++
+ 	spin_lock_irqsave(phys_enc->enc_spinlock, lock_flags);
+ 	phys_enc->hw_intf->ops.enable_timing(phys_enc->hw_intf, 0);
+ 	if (dpu_encoder_phys_vid_is_master(phys_enc))
+@@ -665,7 +703,14 @@ static void dpu_encoder_phys_vid_handle_post_kickoff(
+ 		phys_enc->hw_intf->ops.enable_timing(phys_enc->hw_intf, 1);
+ 		spin_unlock_irqrestore(phys_enc->enc_spinlock, lock_flags);
+ 		phys_enc->enable_state = DPU_ENC_ENABLED;
++	} else if (phys_enc->idle_stopped) {
++		spin_lock_irqsave(phys_enc->enc_spinlock, lock_flags);
++		phys_enc->hw_intf->ops.enable_timing(phys_enc->hw_intf, 1);
++		phys_enc->idle_stopped = false;
++		spin_unlock_irqrestore(phys_enc->enc_spinlock, lock_flags);
+ 	}
++	mod_delayed_work(system_percpu_wq, &phys_enc->idle_work,
++			 msecs_to_jiffies(IDLE_STOP_MS));
+ }
+ 
+ static void dpu_encoder_phys_vid_irq_enable(struct dpu_encoder_phys *phys_enc)
+@@ -781,6 +826,7 @@ struct dpu_encoder_phys *dpu_encoder_phys_vid_init(struct drm_device *dev,
+ 	dpu_encoder_phys_init(phys_enc, p);
+ 	mutex_init(&phys_enc->vblank_ctl_lock);
+ 	phys_enc->vblank_refcount = 0;
++	INIT_DELAYED_WORK(&phys_enc->idle_work, dpu_encoder_phys_vid_idle_stop);
+ 
+ 	dpu_encoder_phys_vid_init_ops(&phys_enc->ops);
+ 	phys_enc->intf_mode = INTF_MODE_VIDEO;
+diff --git a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_10nm.c b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_10nm.c
+index 12dac30..12e404e 100644
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_10nm.c
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_10nm.c
+@@ -472,7 +472,7 @@ static void dsi_10nm_pll_save_state(struct msm_dsi_phy *phy)
+ 	struct dsi_pll_10nm *pll_10nm = to_pll_10nm(phy->vco_hw);
+ 	struct pll_10nm_cached_state *cached = &pll_10nm->cached_state;
+ 	void __iomem *phy_base = pll_10nm->phy->base;
+-	u32 cmn_clk_cfg0, cmn_clk_cfg1;
++	u32 cmn_clk_cfg0;
+ 
+ 	cached->pll_out_div = readl(pll_10nm->phy->pll_base +
+ 			REG_DSI_10nm_PHY_PLL_PLL_OUTDIV_RATE);
+@@ -482,8 +482,8 @@ static void dsi_10nm_pll_save_state(struct msm_dsi_phy *phy)
+ 	cached->bit_clk_div = cmn_clk_cfg0 & 0xf;
+ 	cached->pix_clk_div = (cmn_clk_cfg0 & 0xf0) >> 4;
+ 
+-	cmn_clk_cfg1 = readl(phy_base + REG_DSI_10nm_PHY_CMN_CLK_CFG1);
+-	cached->pll_mux = cmn_clk_cfg1 & 0x3;
++	/* The pixel clock always comes from the bit clock / 2, see below. */
++	cached->pll_mux = 1;
+ 
+ 	DBG("DSI PLL%d outdiv %x bit_clk_div %x pix_clk_div %x pll_mux %x",
+ 	    pll_10nm->phy->id, cached->pll_out_div, cached->bit_clk_div,
+@@ -572,7 +572,6 @@ static int pll_10nm_register(struct dsi_pll_10nm *pll_10nm, struct clk_hw **prov
+ 	};
+ 	struct device *dev = &pll_10nm->phy->pdev->dev;
+ 	struct clk_hw *hw, *pll_out_div, *pll_bit, *pll_by_2_bit;
+-	struct clk_hw *pll_post_out_div, *pclk_mux;
+ 	int ret;
+ 
+ 	DBG("DSI%d", pll_10nm->phy->id);
+@@ -629,34 +628,15 @@ static int pll_10nm_register(struct dsi_pll_10nm *pll_10nm, struct clk_hw **prov
+ 		goto fail;
+ 	}
+ 
+-	snprintf(clk_name, sizeof(clk_name), "dsi%d_pll_post_out_div_clk", pll_10nm->phy->id);
+-
+-	pll_post_out_div = devm_clk_hw_register_fixed_factor_parent_hw(dev,
+-			clk_name, pll_out_div, 0, 1, 4);
+-	if (IS_ERR(pll_post_out_div)) {
+-		ret = PTR_ERR(pll_post_out_div);
+-		goto fail;
+-	}
+-
+-	snprintf(clk_name, sizeof(clk_name), "dsi%d_pclk_mux", pll_10nm->phy->id);
+-
+-	pclk_mux = devm_clk_hw_register_mux_parent_hws(dev, clk_name,
+-			((const struct clk_hw *[]){
+-				pll_bit,
+-				pll_by_2_bit,
+-				pll_out_div,
+-				pll_post_out_div,
+-			}), 4, 0, pll_10nm->phy->base +
+-				REG_DSI_10nm_PHY_CMN_CLK_CFG1, 0, 2, 0, NULL);
+-	if (IS_ERR(pclk_mux)) {
+-		ret = PTR_ERR(pclk_mux);
+-		goto fail;
+-	}
+-
+ 	snprintf(clk_name, sizeof(clk_name), "dsi%d_phy_pll_out_dsiclk", pll_10nm->phy->id);
+ 
+-	/* PIX CLK DIV : DIV_CTRL_7_4*/
+-	hw = devm_clk_hw_register_divider_parent_hw(dev, clk_name, pclk_mux,
++	/*
++	 * PIX CLK DIV : DIV_CTRL_7_4
++	 *
++	 * The Air 4C TCON rejects video clocked from the bit clock / 6. Use
++	 * the bit clock / 2 / 3, as the vendor kernel does.
++	 */
++	hw = devm_clk_hw_register_divider_parent_hw(dev, clk_name, pll_by_2_bit,
+ 			0, pll_10nm->phy->base + REG_DSI_10nm_PHY_CMN_CLK_CFG0,
+ 			4, 4, CLK_DIVIDER_ONE_BASED, &pll_10nm->postdiv_lock);
+ 	if (IS_ERR(hw)) {
+diff --git a/drivers/gpu/drm/msm/msm_mdss.c b/drivers/gpu/drm/msm/msm_mdss.c
+index 259d362..e63f3e2 100644
+--- a/drivers/gpu/drm/msm/msm_mdss.c
++++ b/drivers/gpu/drm/msm/msm_mdss.c
+@@ -10,6 +10,7 @@
+ #include <linux/irq.h>
+ #include <linux/irqchip.h>
+ #include <linux/irqdesc.h>
++#include <linux/iopoll.h>
+ #include <linux/irqchip/chained_irq.h>
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
+@@ -378,6 +379,59 @@ static int mdp5_mdss_parse_clock(struct platform_device *pdev, struct clk_bulk_d
+ 	return num_clocks;
+ }
+ 
++/*
++ * The bootloader leaves its logo scanning out of DSI. Resetting the display
++ * block in the middle of that can hang the SoC, so stop the video first.
++ */
++#define SM6350_INTF1_TIMING_EN	0xae6b800
++#define SM6350_INTF1_STATUS	0x26c
++
++static int msm_mdss_stop_video(struct msm_mdss *m)
++{
++	struct device_node *np;
++	void __iomem *intf;
++	struct clk *iface;
++	u32 active;
++	int ret;
++
++	np = of_get_child_by_name(m->dev->of_node, "display-controller");
++	iface = of_clk_get_by_name(np, "iface");
++	of_node_put(np);
++	if (IS_ERR(iface))
++		return PTR_ERR(iface);
++	intf = ioremap(SM6350_INTF1_TIMING_EN, 0x2c0);
++	if (!intf) {
++		ret = -ENOMEM;
++		goto put_clk;
++	}
++
++	icc_set_bw(m->mdp_path[0], 0, Bps_to_icc(MIN_IB_BW));
++	icc_set_bw(m->reg_bus_path, 0, m->reg_bus_bw);
++	ret = clk_bulk_prepare_enable(m->num_clocks, m->clocks);
++	if (ret)
++		goto drop_bw;
++	ret = clk_prepare_enable(iface);
++	if (ret)
++		goto disable;
++
++	writel(0, intf);
++	ret = readl_poll_timeout(intf + SM6350_INTF1_STATUS, active,
++				 !(active & BIT(0)), 500, 100000);
++	if (!ret)
++		ret = msm_mdss_reset(m->dev);
++
++	clk_disable_unprepare(iface);
++disable:
++	clk_bulk_disable_unprepare(m->num_clocks, m->clocks);
++drop_bw:
++	icc_set_bw(m->reg_bus_path, 0, 0);
++	icc_set_bw(m->mdp_path[0], 0, 0);
++	iounmap(intf);
++put_clk:
++	clk_put(iface);
++	return ret;
++}
++
+ static struct msm_mdss *msm_mdss_init(struct platform_device *pdev, bool is_mdp5)
+ {
+ 	const struct msm_mdss_data *mdss_data;
+@@ -385,10 +439,6 @@ static struct msm_mdss *msm_mdss_init(struct platform_device *pdev, bool is_mdp5
+ 	int ret;
+ 	int irq;
+ 
+-	ret = msm_mdss_reset(&pdev->dev);
+-	if (ret)
+-		return ERR_PTR(ret);
+-
+ 	msm_mdss = devm_kzalloc_obj(&pdev->dev, *msm_mdss);
+ 	if (!msm_mdss)
+ 		return ERR_PTR(-ENOMEM);
+@@ -426,6 +476,10 @@ static struct msm_mdss *msm_mdss_init(struct platform_device *pdev, bool is_mdp5
+ 
+ 	msm_mdss->dev = &pdev->dev;
+ 
++	ret = msm_mdss_stop_video(msm_mdss);
++	if (ret)
++		return ERR_PTR(dev_err_probe(&pdev->dev, ret, "display takeover failed\n"));
++
+ 	irq = platform_get_irq(pdev, 0);
+ 	if (irq < 0)
+ 		return ERR_PTR(irq);
+diff --git a/drivers/gpu/drm/panel/Kconfig b/drivers/gpu/drm/panel/Kconfig
+index 7a520b4..8b57403 100644
+--- a/drivers/gpu/drm/panel/Kconfig
++++ b/drivers/gpu/drm/panel/Kconfig
+@@ -9,6 +9,10 @@ config DRM_PANEL
+ menu "Display Panels"
+ 	depends on DRM && DRM_PANEL
+ 
++config DRM_PANEL_ONYX_AIR4C
++	tristate "BOOX Note Air 4C E Ink panel"
++	depends on I2C && OF && GPIOLIB && DRM_MIPI_DSI
++
+ config DRM_PANEL_ABT_Y030XX067A
+ 	tristate "ABT Y030XX067A 320x480 LCD panel"
+ 	depends on OF && SPI
+diff --git a/drivers/gpu/drm/panel/Makefile b/drivers/gpu/drm/panel/Makefile
+index da51759..e22943c 100644
+--- a/drivers/gpu/drm/panel/Makefile
++++ b/drivers/gpu/drm/panel/Makefile
+@@ -1,4 +1,5 @@
+ # SPDX-License-Identifier: GPL-2.0
++obj-$(CONFIG_DRM_PANEL_ONYX_AIR4C) += panel-onyx-air4c.o
+ obj-$(CONFIG_DRM_PANEL_ABT_Y030XX067A) += panel-abt-y030xx067a.o
+ obj-$(CONFIG_DRM_PANEL_ANBERNIC_TD4310) += panel-anbernic-td4310.o
+ obj-$(CONFIG_DRM_PANEL_ARM_VERSATILE) += panel-arm-versatile.o

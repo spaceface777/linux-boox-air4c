@@ -1,0 +1,21 @@
+fastrpc: keep the sensor processor connected across suspend
+
+diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
+index ca5af64..d0319a4 100644
+--- a/drivers/misc/fastrpc.c
++++ b/drivers/misc/fastrpc.c
+@@ -1418,6 +1418,14 @@ static inline int fastrpc_wait_for_response(struct fastrpc_invoke_ctx *ctx,
+ 	if (kernel) {
+ 		if (!wait_for_completion_timeout(&ctx->work, 10 * HZ))
+ 			err = -ETIMEDOUT;
++	} else if (ctx->fl->pd == SENSORS_PD) {
++		/*
++		 * Freeze the sensor listener in place. Interrupting the wait
++		 * with a freezer signal can restart the ioctl after the DSP
++		 * already received the request. Keep real signals interruptible.
++		 */
++		err = wait_for_completion_state(&ctx->work,
++						TASK_INTERRUPTIBLE | TASK_FREEZABLE);
+ 	} else {
+ 		err = wait_for_completion_interruptible(&ctx->work);
+ 	}
