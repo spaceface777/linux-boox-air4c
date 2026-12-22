@@ -14,8 +14,13 @@ is() { [ "$1" = "$2" ] || { echo "got '$1' instead of '$2'"; false; }; }
 wait_for() { for _ in $(seq 60); do ! "$@" > /dev/null 2>&1 || return 0; sleep 1; done; "$@"; }
 
 echo # after the kernel's messages
-# There is no modem in QEMU.
-check "services: nothing failed" is "$(systemctl --failed --plain --no-legend | cut -d' ' -f1 | grep -vx rmtfs.service | xargs)" ""
+services() {
+	# There is no modem in QEMU.
+	local failed
+	failed=$(systemctl --failed --plain --no-legend | cut -d' ' -f1 | grep -vx rmtfs.service)
+	[ -z "$failed" ] || { echo "$failed"; journalctl -b -o cat -n 15 $(printf -- '-u %s ' $failed); false; }
+}
+check "services: nothing failed" services
 check "login screen is on" systemctl is-active gdm
 check "first setup starts" wait_for pgrep -f gnome-initial-setup
 check "network is on" systemctl is-active NetworkManager
@@ -39,6 +44,7 @@ check "no machine-id in the image" is "$(cat /.base/etc/machine-id)" ""
 
 check "languages to choose from" test "$(locale -a | wc -l)" -gt 300
 check "files are as packaged" is "$(pacman -Qkq 2> /dev/null | head -5)" ""
+check "clock is not older than the image" test "$(date +%s)" -ge "$(stat -c %Y /usr/lib/clock-epoch)"
 check "pacman trusts its packages" wait_for pacman-key --list-keys 9B2C213B21883BB65CE2FB900CF25682E6BA0751
 check "pacman trusts our packages" pacman-key --list-keys "linux-boox-air4c packages"
 check "pacman only takes signed packages" grep -qx PackageRequired <(pacman-conf SigLevel)

@@ -26,6 +26,8 @@ EOF
 arch-chroot $root systemctl enable gdm NetworkManager systemd-timesyncd \
 	power-profiles-daemon pacman-keyring tqftpserv air4c-started
 : > $root/etc/machine-id
+# The clock never starts before this file's date. Keys are refused if it is too early.
+touch $root/usr/lib/clock-epoch
 
 # Share equal files. mkfs then writes everything tightly packed and in one piece,
 # with the strongest compression, which reads as fast as the weakest. The tablet
