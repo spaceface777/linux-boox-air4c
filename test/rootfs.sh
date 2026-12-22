@@ -48,14 +48,19 @@ run)
 	rm -f test/screen.png
 	timeout=${TIMEOUT:-120}
 	{
+		trap '' PIPE # QEMU is gone if the system turned itself off
 		# Wait for the test to finish, then take the picture and stop.
 		for _ in $(seq "$timeout"); do
 			! grep -q '^done' test/rootfs.log 2> /dev/null || break
 			sleep 1
 		done
 		echo "screendump test/screen.png -f png"
-		sleep 2
-		echo quit
+		# It turns itself off after 5 seconds. Allow 10 more.
+		for _ in $(seq 15); do
+			! grep -q 'reboot: Power down' test/rootfs.log || break
+			sleep 1
+		done
+		echo quit 2> /dev/null || true
 	} | qemu-system-aarch64 -machine virt,gic-version=3 -accel kvm -accel hvf -accel tcg \
 		-cpu max -smp 4 -m 3G -nodefaults -display none -monitor stdio -serial file:test/rootfs.log \
 		-device virtio-gpu-device,xres=1860,yres=2480 -device virtio-tablet-device \
@@ -64,6 +69,14 @@ run)
 		-kernel test/Image -append "$(cat test/cmdline) console=ttyAMA0" > /dev/null
 	log=$(tr -d '\r' < test/rootfs.log | grep -aE '^(ok|FAIL|info|done|      [^ ])')
 	echo "$log"
+	waited=$(grep -aoE 'A stop job is running for [^(]*' test/rootfs.log | sort -u || true)
+	if [ -z "$waited" ] && grep -q 'reboot: Power down' test/rootfs.log; then
+		echo "ok    shuts down without waiting"
+	else
+		echo "FAIL  shuts down without waiting"
+		echo "      $waited"
+		exit 1
+	fi
 	grep -q '^done' <<< "$log" && ! grep -q '^FAIL' <<< "$log"
 	;;
 esac

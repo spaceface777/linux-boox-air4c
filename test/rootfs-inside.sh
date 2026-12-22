@@ -45,3 +45,5 @@ echo "info  $(uname -r), $(pacman -Qq | wc -l) packages"
 echo "info  $(free -m | awk '/Mem/{print $3}') MB of memory used"
 sleep 5
 echo done
+sleep 5 # for the picture
+systemctl poweroff
