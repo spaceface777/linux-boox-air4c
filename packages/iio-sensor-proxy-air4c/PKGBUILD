@@ -8,23 +8,23 @@ arch=(aarch64)
 url=https://gitlab.freedesktop.org/hadess/iio-sensor-proxy
 license=(GPL-3.0-or-later)
 depends=(glib2 glibc hexagonrpc libgcc libgudev libssc polkit)
-makedepends=(glib2-devel meson systemd)
+makedepends=(git glib2-devel meson systemd)
 provides=($_pkgname=$pkgver)
 conflicts=($_pkgname)
-source=($url/-/archive/$pkgver/$_pkgname-$pkgver.tar.gz
+source=(git+$url.git#tag=$pkgver
 	broadcast.patch
 	private-accelerometer.patch
 	air4c.rules
 	air4c.conf)
-sha256sums=(af5edd307dcfa52dc3a242d13b7cc756e90a71640caf332efbad960e21649ae4
+sha256sums=(5c0b03d961c3fd0d58f38aa4e135e92050a86039f7af625a17ebd9f42cbc4597
 	SKIP SKIP SKIP SKIP)
 
 prepare() {
-	cat broadcast.patch private-accelerometer.patch | patch -d $_pkgname-$pkgver -p1
+	cat broadcast.patch private-accelerometer.patch | patch -d $_pkgname -p1
 }
 
 build() {
-	arch-meson $_pkgname-$pkgver build -D ssc-support=enabled
+	arch-meson $_pkgname build -D ssc-support=enabled
 	meson compile -C build
 }
 

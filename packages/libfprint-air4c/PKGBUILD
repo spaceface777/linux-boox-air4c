@@ -8,23 +8,23 @@ arch=(aarch64)
 url=https://fprint.freedesktop.org
 license=(LGPL-2.1-or-later)
 depends=(glib2 glibc libgcc libgudev libgusb openssl pixman)
-makedepends=(glib2-devel gobject-introspection meson)
+makedepends=(git glib2-devel gobject-introspection meson)
 provides=($_pkgname=$pkgver libfprint-2.so)
 conflicts=($_pkgname)
-source=(https://gitlab.freedesktop.org/libfprint/libfprint/-/archive/v$pkgver/libfprint-v$pkgver.tar.gz
+source=(git+https://gitlab.freedesktop.org/libfprint/libfprint.git#tag=v$pkgver
 	air4cmoc.patch
 	air4c.conf
 	air4c.rules
 	air4c.tmpfiles)
-sha256sums=(edc90e02f330a7595ceaf37f2c6ec32ed43541347fe936d3273b0bb2524fd19c
+sha256sums=(18fcee9ffb2adb9ba2ea229850e9266d0bcad2df5fad556beffce6c8ba84f192
 	SKIP SKIP SKIP SKIP)
 
 prepare() {
-	patch -d $_pkgname-v$pkgver -p1 < air4cmoc.patch
+	patch -d $_pkgname -p1 < air4cmoc.patch
 }
 
 build() {
-	arch-meson $_pkgname-v$pkgver build -D doc=false -D gtk-examples=false \
+	arch-meson $_pkgname build -D doc=false -D gtk-examples=false \
 		-D installed-tests=false -D udev_hwdb=disabled
 	meson compile -C build
 }

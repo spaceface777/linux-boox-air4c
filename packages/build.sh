@@ -6,8 +6,9 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 out=$(realpath ..)/build/packages
-export PKGDEST=$out SRCDEST=$(realpath ..)/build/sources BUILDDIR=/tmp/build MAKEFLAGS=-j$(nproc)
-install -d -m777 "$PKGDEST" "$SRCDEST" $BUILDDIR
+sources=$(realpath ..)/build/sources
+export PKGDEST=$out SRCDEST BUILDDIR=/tmp/build MAKEFLAGS=-j$(nproc)
+install -d -m777 "$PKGDEST" "$sources" /tmp/sources $BUILDDIR
 
 [ -e "$out/air4c.db" ] || repo-add -q "$out/air4c.db.tar.gz"
 
@@ -17,6 +18,9 @@ install -d -m777 "$PKGDEST" "$SRCDEST" $BUILDDIR
 for package; do
 	echo "== $package"
 	pacman -Sy > /dev/null
+	# Git refuses folders shared from a Mac or owned by someone else.
+	SRCDEST=$sources
+	if grep -q git+ "$package/PKGBUILD"; then SRCDEST=/tmp/sources; fi
 	(cd "$package" && runuser -u builder -- makepkg -sf --noconfirm)
 	mapfile -t files < <(cd "$package" && runuser -u builder -- makepkg --packagelist)
 	repo-add -qR "$out/air4c.db.tar.gz" "${files[@]}"
