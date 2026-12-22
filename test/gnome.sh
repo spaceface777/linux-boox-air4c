@@ -1,0 +1,110 @@
+#!/bin/bash
+# gnome.sh DIR MODE: starts the real GNOME Shell with the air4c-gnome package
+# from DIR, without a screen. MODE is user, gdm (the login screen) or
+# initial-setup. Run it as root in a throwaway Arch container (--privileged)
+# with gnome-shell, gdm, ibus-typing-booster and python-dbusmock.
+set -uo pipefail
+export LANG=C.UTF-8 MODE=$2
+
+if [ "$(id -u)" = 0 ]; then
+	pacman -Udd --noconfirm "$1"/air4c-gnome-*.pkg.tar.* > /dev/null || exit 1
+
+	# Pretend to have the tablet's lights and E Ink controller.
+	mount -t tmpfs none /sys/class
+	mount -t tmpfs none /sys/bus
+	for light in warm white; do
+		mkdir -p /sys/class/backlight/frontlight-$light
+		echo 255 > /sys/class/backlight/frontlight-$light/max_brightness
+		echo 51 > /sys/class/backlight/frontlight-$light/brightness
+	done
+	mkdir -p /sys/bus/i2c/drivers/air4c-tcon/1-0034
+	install -m666 /dev/null /sys/bus/i2c/drivers/air4c-tcon/1-0034/refresh
+
+	# And a login manager and GDM, which the lock screen needs.
+	mkdir -p /etc/dbus-1 /run/dbus
+	cat > /etc/dbus-1/system-local.conf <<-EOF
+		<busconfig><policy context="mandatory"><allow send_destination="*"/></policy></busconfig>
+	EOF
+	dbus-daemon --system --fork
+	python3 -m dbusmock --system --template logind > /tmp/logind.log 2>&1 &
+	gdm=(org.gnome.DisplayManager /org/gnome/DisplayManager/Manager)
+	python3 -m dbusmock --system "${gdm[@]}" org.gnome.DisplayManager.Manager > /tmp/gdm.log 2>&1 &
+	gdbus wait --system --timeout 10 org.gnome.DisplayManager
+	gdbus call --system -d "${gdm[0]}" -o "${gdm[1]}" -m org.freedesktop.DBus.Mock.AddProperty \
+		org.gnome.DisplayManager.Manager Version "<'51'>" > /dev/null
+
+	useradd -m anna
+	install -d -o anna -m700 /run/anna
+	exec su anna -c "XDG_RUNTIME_DIR=/run/anna XDG_SESSION_TYPE=wayland MODE=$2 dbus-run-session bash $0 $1 $2 2> /tmp/session.log"
+fi
+
+failed=0
+js() { # CODE: run it in the shell
+	gdbus call --session -d org.gnome.Shell -o /org/gnome/Shell -m org.gnome.Shell.Eval "$1" |
+		sed -E "s/^\((true|false), '(.*)'\)$/\2/; s/^\"(.*)\"$/\1/"
+}
+is() { # NAME ACTUAL EXPECTED
+	if [ "$2" = "$3" ]; then
+		echo "ok    $MODE: $1"
+	else
+		echo "FAIL  $MODE: $1: got '$2' instead of '$3'"
+		failed=1
+	fi
+}
+running() { # which of the three extensions are on
+	js "['air4c@air4c.local', 'touchup@mityax', 'tabula-osk@besho-sho'].map(u => Main.extensionManager.lookup(u)?.state === 1).join(' ')"
+}
+air4c="Main.extensionManager.lookup('air4c@air4c.local').stateObj"
+
+gnome-shell --headless --virtual-monitor 1860x2480 --unsafe-mode --mode="$MODE" > /tmp/shell.log 2>&1 &
+for _ in $(seq 30); do
+	sleep 1
+	[ "$(js 1 2> /dev/null)" != 1 ] || break
+done
+
+is "is running" "$(js Main.sessionMode.currentMode)" "$MODE"
+case $MODE in
+user) extensions="true true true" features=6 ;;
+gdm) extensions="true false false" features=4 ;;
+initial-setup) extensions="true false false" features=6 ;;
+esac
+for _ in $(seq 15); do
+	[ "$(running)" != "$extensions" ] || break
+	sleep 1
+done
+is "extensions" "$(running)" "$extensions"
+[ "$(running)" = "$extensions" ] ||
+	js "[...Main.extensionManager._extensions.values()].map(e => e.uuid + ': ' + e.state + ' ' + e.error).join('; ')"
+is "all features work" "$(js "$air4c._features.length")" $features
+is "has the refresh button" "$(js "!!Main.panel.statusArea['air4c-refresh']")" true
+is "hides the accessibility icon" "$(js "Main.panel.statusArea.a11y?.container.visible ?? false")" false
+
+if [ "$MODE" = user ]; then
+	js "Main.panel.statusArea['air4c-refresh'].get_first_child().emit('clicked', 1)" > /dev/null
+	sleep 1
+	is "the button refreshes" "$(cat /sys/bus/i2c/drivers/air4c-tcon/1-0034/refresh)" 1
+	is "animations are off" "$(gsettings get org.gnome.desktop.interface enable-animations)" false
+
+	js "Main.screenShield.lock(false)" > /dev/null
+	sleep 3
+	is "locks" "$(js Main.sessionMode.currentMode)" unlock-dialog
+	is "extensions while locked" "$(running)" "$extensions"
+	is "lock screen blur" "$(js "[...Main.screenShield._dialog._backgroundGroup].map(w => w.get_effect('blur').radius).join()")" 8
+	js "Main.screenShield._dialog._ensureAuthPrompt()" > /dev/null
+	sleep 1
+	is "no keyboard before the prompt is used" \
+		"$(js "Main.screenShield._dialog._authPrompt.contains(global.stage.key_focus)")" false
+	js "Main.screenShield.deactivate(false)" > /dev/null
+	sleep 2
+	is "unlocks" "$(js Main.sessionMode.currentMode)" user
+
+	gsettings set org.gnome.shell.extensions.air4c enhance-colours true
+	sleep 1
+	is "enhances colours" "$(js "Main.uiGroup.get_effects().length")" 1
+	js "Main.extensionManager.disableExtension('air4c@air4c.local')" > /dev/null
+	sleep 1
+	is "can be turned off" "$(js "Main.uiGroup.get_effects().length + ' ' + !!Main.panel.statusArea['air4c-refresh']")" "0 false"
+fi
+# D-Bus errors are about the login manager and GDM, which are not real here.
+is "no errors in the log" "$(grep -E 'Air4C:|JS ERROR: [^G]' /tmp/shell.log | head -5)" ""
+exit $failed
