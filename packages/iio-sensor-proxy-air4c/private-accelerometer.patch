@@ -1,0 +1,75 @@
+Hide the accelerometer from Mutter, and show it to TouchUp under another name
+
+--- a/src/iio-sensor-proxy.c
++++ b/src/iio-sensor-proxy.c
+@@ -249,6 +249,8 @@
+ 
+ 		has_accel = driver_type_exists (data, DRIVER_TYPE_ACCEL);
+ 		g_variant_builder_add (&props_builder, "{sv}", "HasAccelerometer",
++				       g_variant_new_boolean (FALSE));
++		g_variant_builder_add (&props_builder, "{sv}", "Air4CHasAccelerometer",
+ 				       g_variant_new_boolean (has_accel));
+ 
+ 		/* Send the orientation when the device appears */
+@@ -388,6 +390,8 @@
+ 
+ 	g_variant_builder_init (&props, G_VARIANT_TYPE ("a{sv}"));
+ 	g_variant_builder_add (&props, "{sv}", "HasAccelerometer",
++			       g_variant_new_boolean (FALSE));
++	g_variant_builder_add (&props, "{sv}", "Air4CHasAccelerometer",
+ 			       g_variant_new_boolean (driver_type_exists (data, DRIVER_TYPE_ACCEL)));
+ 	g_variant_builder_add (&props, "{sv}", "HasAmbientLight",
+ 			       g_variant_new_boolean (driver_type_exists (data, DRIVER_TYPE_LIGHT)));
+@@ -648,7 +652,12 @@
+ 
+ 	g_assert (data->connection);
+ 
++	/* Mutter must not see an accelerometer: it would turn the screen to
++	 * landscape each time the cover opens, even with the rotation locked.
++	 * TouchUp's rotate button uses the private name. */
+ 	if (g_strcmp0 (property_name, "HasAccelerometer") == 0)
++		return g_variant_new_boolean (FALSE);
++	if (g_strcmp0 (property_name, "Air4CHasAccelerometer") == 0)
+ 		return g_variant_new_boolean (driver_type_exists (data, DRIVER_TYPE_ACCEL));
+ 	if (g_strcmp0 (property_name, "AccelerometerOrientation") == 0)
+ 		return g_variant_new_string (orientation_to_string (data->previous_orientation));
+--- a/src/monitor-sensor.c
++++ b/src/monitor-sensor.c
+@@ -30,8 +30,8 @@
+ 
+ 	g_variant_dict_init (&dict, changed_properties);
+ 
+-	if (g_variant_dict_contains (&dict, "HasAccelerometer")) {
+-		v = g_dbus_proxy_get_cached_property (iio_proxy, "HasAccelerometer");
++	if (g_variant_dict_contains (&dict, "Air4CHasAccelerometer")) {
++		v = g_dbus_proxy_get_cached_property (iio_proxy, "Air4CHasAccelerometer");
+ 		if (g_variant_get_boolean (v))
+ 			g_print ("+++ Accelerometer appeared\n");
+ 		else
+@@ -101,7 +101,7 @@
+ 	GVariant *v;
+ 
+ 	if (watch_accel) {
+-		v = g_dbus_proxy_get_cached_property (iio_proxy, "HasAccelerometer");
++		v = g_dbus_proxy_get_cached_property (iio_proxy, "Air4CHasAccelerometer");
+ 		if (g_variant_get_boolean (v)) {
+ 			g_variant_unref (v);
+ 			GVariant *y;
+--- a/src/net.hadess.SensorProxy.xml
++++ b/src/net.hadess.SensorProxy.xml
+@@ -23,6 +23,15 @@
+     <property name="HasAccelerometer" type="b" access="read"/>
+ 
+     <!--
++        Air4CHasAccelerometer:
++
++        Note Air 4C: whether the accelerometer is present. HasAccelerometer
++        always reads false here so that the compositor does not manage the
++        panel orientation; rotation is applied on request only.
++    -->
++    <property name="Air4CHasAccelerometer" type="b" access="read"/>
++
++    <!--
+         AccelerometerOrientation:
+ 
+         The detected orientation of the tablet or laptop.

@@ -1,0 +1,35 @@
+# Arch's iio-sensor-proxy, set up for the tablet's accelerometer
+pkgname=iio-sensor-proxy-air4c
+_pkgname=iio-sensor-proxy
+pkgver=3.9
+pkgrel=1
+pkgdesc='Accelerometer to D-Bus proxy, for the BOOX Note Air 4C'
+arch=(aarch64)
+url=https://gitlab.freedesktop.org/hadess/iio-sensor-proxy
+license=(GPL-3.0-or-later)
+depends=(glib2 glibc hexagonrpc libgcc libgudev libssc polkit)
+makedepends=(glib2-devel meson systemd)
+provides=($_pkgname=$pkgver)
+conflicts=($_pkgname)
+source=($url/-/archive/$pkgver/$_pkgname-$pkgver.tar.gz
+	broadcast.patch
+	private-accelerometer.patch
+	air4c.rules
+	air4c.conf)
+sha256sums=(af5edd307dcfa52dc3a242d13b7cc756e90a71640caf332efbad960e21649ae4
+	SKIP SKIP SKIP SKIP)
+
+prepare() {
+	cat broadcast.patch private-accelerometer.patch | patch -d $_pkgname-$pkgver -p1
+}
+
+build() {
+	arch-meson $_pkgname-$pkgver build -D ssc-support=enabled
+	meson compile -C build
+}
+
+package() {
+	meson install -C build --destdir "$pkgdir"
+	install -Dm644 air4c.rules "$pkgdir/usr/lib/udev/rules.d/81-iio-sensor-proxy-air4c.rules"
+	install -Dm644 air4c.conf -t "$pkgdir/usr/lib/systemd/system/iio-sensor-proxy.service.d"
+}

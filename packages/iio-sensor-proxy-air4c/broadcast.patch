@@ -1,0 +1,63 @@
+Tell everyone when the sensors appear, not only programs that already use one.
+The sensors are found late, and GNOME asks early.
+
+--- a/src/iio-sensor-proxy.c
++++ b/src/iio-sensor-proxy.c
+@@ -373,10 +373,49 @@
+ 	g_hash_table_destroy (ht);
+ }
+ 
++/* Broadcast the Has* properties to every listener, not only to claimants.
++ * Clients claim a sensor only after they see Has*=TRUE, so a value they read
++ * while sensors were still being discovered (SSC discovery iterates the
++ * default main context and answers their GetAll early) must be corrected
++ * by a signal they receive without having claimed anything. */
+ static void
++broadcast_has_properties (SensorData *data)
++{
++	GVariantBuilder props;
++
++	if (!data->connection)
++		return;
++
++	g_variant_builder_init (&props, G_VARIANT_TYPE ("a{sv}"));
++	g_variant_builder_add (&props, "{sv}", "HasAccelerometer",
++			       g_variant_new_boolean (driver_type_exists (data, DRIVER_TYPE_ACCEL)));
++	g_variant_builder_add (&props, "{sv}", "HasAmbientLight",
++			       g_variant_new_boolean (driver_type_exists (data, DRIVER_TYPE_LIGHT)));
++	g_variant_builder_add (&props, "{sv}", "HasProximity",
++			       g_variant_new_boolean (driver_type_exists (data, DRIVER_TYPE_PROXIMITY)));
++	g_dbus_connection_emit_signal (data->connection, NULL, SENSOR_PROXY_DBUS_PATH,
++				       "org.freedesktop.DBus.Properties", "PropertiesChanged",
++				       g_variant_new ("(s@a{sv}@as)", SENSOR_PROXY_IFACE_NAME,
++						      g_variant_builder_end (&props),
++						      g_variant_new_strv (NULL, 0)),
++				       NULL);
++
++	g_variant_builder_init (&props, G_VARIANT_TYPE ("a{sv}"));
++	g_variant_builder_add (&props, "{sv}", "HasCompass",
++			       g_variant_new_boolean (driver_type_exists (data, DRIVER_TYPE_COMPASS)));
++	g_dbus_connection_emit_signal (data->connection, NULL, SENSOR_PROXY_COMPASS_DBUS_PATH,
++				       "org.freedesktop.DBus.Properties", "PropertiesChanged",
++				       g_variant_new ("(s@a{sv}@as)", SENSOR_PROXY_COMPASS_IFACE_NAME,
++						      g_variant_builder_end (&props),
++						      g_variant_new_strv (NULL, 0)),
++				       NULL);
++}
++
++static void
+ send_driver_changed_dbus_event (SensorData   *data,
+ 				DriverType    driver_type)
+ {
++	broadcast_has_properties (data);
+ 	if (driver_type == DRIVER_TYPE_ACCEL)
+ 		send_dbus_event (data, PROP_HAS_ACCELEROMETER);
+ 	else if (driver_type == DRIVER_TYPE_LIGHT)
+@@ -786,6 +825,7 @@
+ 
+ 	send_dbus_event (data, PROP_ALL);
+ 	send_dbus_event (data, PROP_ALL_COMPASS);
++	broadcast_has_properties (data);
+ 	return;
+ 
+ bail:

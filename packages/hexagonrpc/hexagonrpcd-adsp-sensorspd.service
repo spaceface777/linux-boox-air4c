@@ -1,0 +1,9 @@
+# Like upstream's, but it keeps running during sleep and saves what the sensors
+# write. Never restart it: the sensors only recover after a reboot.
+[Unit]
+Description=Sensor configuration for the ADSP
+
+[Service]
+User=fastrpc
+StateDirectory=hexagonrpc
+ExecStart=/usr/bin/hexagonrpcd -f /dev/fastrpc-adsp -d adsp -s -R /usr/share/qcom/sm6350/Onyx/Air4C -O /var/lib/hexagonrpc

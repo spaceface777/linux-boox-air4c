@@ -1,0 +1,174 @@
+Keep serving after a request we do not support, find all three registry files,
+and never write outside the overlay directory.
+
+--- a/hexagonrpcd/hexagonfs.c
++++ b/hexagonrpcd/hexagonfs.c
+@@ -162,15 +162,76 @@
+ 	return overlay_enabled();
+ }
+ 
++/*
++ * Resolve "." and ".." lexically, the way the DSP-visible tree does, so that
++ * an overlay path can never leave the overlay directory.
++ */
++static int overlay_normalize(const char *vpath, char *out, size_t size)
++{
++	const char *p = overlay_relative(vpath);
++	size_t len = 0;
++
++	if (size == 0)
++		return -ENAMETOOLONG;
++
++	out[0] = '\0';
++
++	while (*p != '\0') {
++		const char *seg;
++		size_t n;
++
++		while (*p == '/')
++			p++;
++		if (*p == '\0')
++			break;
++
++		seg = p;
++		while (*p != '\0' && *p != '/')
++			p++;
++		n = p - seg;
++
++		if (n == 1 && seg[0] == '.')
++			continue;
++
++		if (n == 2 && seg[0] == '.' && seg[1] == '.') {
++			char *slash;
++
++			if (len == 0)
++				return -EACCES;
++
++			slash = strrchr(out, '/');
++			len = slash != NULL ? (size_t) (slash - out) : 0;
++			out[len] = '\0';
++			continue;
++		}
++
++		if (len + (len ? 1 : 0) + n + 1 > size)
++			return -ENAMETOOLONG;
++
++		if (len)
++			out[len++] = '/';
++		memcpy(out + len, seg, n);
++		len += n;
++		out[len] = '\0';
++	}
++
++	return len ? 0 : -EINVAL;
++}
++
+ /* Map a DSP-visible path to the path below the overlay directory. */
+ static int overlay_phys_path(const char *vpath, char *buf, size_t size)
+ {
++	char norm[PATH_MAX];
+ 	int ret;
+ 
+ 	if (!overlay_enabled())
+ 		return -ENOSYS;
+ 
+-	ret = snprintf(buf, size, "%s/%s", overlay_root, overlay_relative(vpath));
++	ret = overlay_normalize(vpath, norm, sizeof(norm));
++	if (ret)
++		return ret;
++
++	ret = snprintf(buf, size, "%s/%s", overlay_root, norm);
+ 	if (ret < 0 || (size_t) ret >= size)
+ 		return -ENAMETOOLONG;
+ 
+--- a/hexagonrpcd/listener.c
++++ b/hexagonrpcd/listener.c
+@@ -500,6 +500,36 @@
+ 	return ret;
+ }
+ 
++/*
++ * Answer a request we cannot serve with an error and keep the
++ * listener running. Exiting here leaves the DSP holding file handles of a
++ * dead session; the sensors PD then fails (EBADF) once a new hexagonrpcd
++ * starts. Every output buffer gets a zeroed word, as for a signature
++ * mismatch.
++ */
++static int reply_error(uint32_t sc, uint32_t code, uint32_t *result,
++		       struct fastrpc_io_buffer **returned)
++{
++	uint8_t n_out = REMOTE_SCALARS_OUTBUFS(sc);
++	uint8_t i;
++
++	*returned = calloc(n_out ? n_out : 1, sizeof(struct fastrpc_io_buffer));
++	if (*returned == NULL) {
++		*result = AEE_ENOMEMORY;
++		return 1;
++	}
++
++	for (i = 0; i < n_out; i++) {
++		(*returned)[i].s = sizeof(uint32_t);
++		(*returned)[i].p = calloc(1, sizeof(uint32_t));
++		if ((*returned)[i].p == NULL)
++			(*returned)[i].s = 0;
++	}
++
++	*result = code;
++	return 0;
++}
++
+ static int invoke_requested_procedure(size_t n_ifaces,
+ 				      struct fastrpc_interface **ifaces,
+ 				      uint32_t handle,
+@@ -519,35 +549,30 @@
+ 		method = *(const uint32_t *) decoded[0].p;
+ 	} else {
+ 		fprintf(stderr, "Expected extended method ID, but got none\n");
+-		*result = AEE_EBADPARM;
+-		return 1;
++		return reply_error(sc, AEE_EBADPARM, result, returned);
+ 	}
+ 
+ 	if (sc & 0xff) {
+ 		fprintf(stderr, "Handles are not supported, but got %u in, %u out\n",
+ 				(sc & 0xf0) >> 4, sc & 0xf);
+-		*result = AEE_EBADPARM;
+-		return 1;
++		return reply_error(sc, AEE_EBADPARM, result, returned);
+ 	}
+ 
+ 	if (handle >= n_ifaces) {
+ 		fprintf(stderr, "Unsupported handle: %u\n", handle);
+-		*result = AEE_EUNSUPPORTED;
+-		return 1;
++		return reply_error(sc, AEE_EUNSUPPORTED, result, returned);
+ 	}
+ 
+ 	if (method >= ifaces[handle]->n_procs) {
+ 		fprintf(stderr, "Unsupported method: %u (%08x)\n", method, sc);
+-		*result = AEE_EUNSUPPORTED;
+-		return 1;
++		return reply_error(sc, AEE_EUNSUPPORTED, result, returned);
+ 	}
+ 
+ 	impl = &ifaces[handle]->procs[method];
+ 
+ 	if (impl->def == NULL || impl->impl == NULL) {
+ 		fprintf(stderr, "Unsupported method: %u (%08x)\n", method, sc);
+-		*result = AEE_EUNSUPPORTED;
+-		return 1;
++		return reply_error(sc, AEE_EUNSUPPORTED, result, returned);
+ 	}
+ 
+ 	ret = count_sizes4(impl->def, REMOTE_SCALARS_INBUFS(sc),
+--- a/hexagonrpcd/rpcd_builder.c
++++ b/hexagonrpcd/rpcd_builder.c
+@@ -177,7 +177,7 @@
+ 	 */
+ 	persist_dir = hfs_mkdir("persist", 1,
+ 				hfs_mkdir("sensors", 1,
+-					hfs_mkdir("registry", 1,
++					hfs_mkdir("registry", 3,
+ 						hfs_map("registry", sns_reg),
+ 						hfs_map_or_empty("sns_reg_version", sns_reg_version),
+ 						hfs_map_or_empty("parsed_file_list.csv", sns_reg_file_list)
