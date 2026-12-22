@@ -1,0 +1,6 @@
+#%PAM-1.0
+# Fingerprint first, then the password. It skips the fingerprint over SSH.
+auth sufficient pam_fprintd.so max-tries=3 timeout=15
+auth include sudo
+account include sudo
+session include sudo

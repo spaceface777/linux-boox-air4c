@@ -1,0 +1,7 @@
+# 12 units per mm. The driver does not say, and without it the palm is not
+# ignored while writing.
+evdev:name:cyttsp5:*
+ EVDEV_ABS_00=::12
+ EVDEV_ABS_01=::12
+ EVDEV_ABS_35=::12
+ EVDEV_ABS_36=::12

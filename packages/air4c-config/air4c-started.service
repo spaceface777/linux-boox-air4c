@@ -1,0 +1,11 @@
+# The boot kernel counts failed starts in this file (see boot/init).
+[Unit]
+Description=Tell the boot kernel that Linux has started
+After=graphical.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/rm -f /boot/tries
+
+[Install]
+WantedBy=graphical.target

@@ -1,0 +1,13 @@
+# IntegratedIn=Display makes the pen rotate with the screen.
+[Device]
+Name=BOOX Note Air 4C Pen
+DeviceMatch=i2c|2d1f|0217
+Class=ISDV4
+Width=208
+Height=156
+IntegratedIn=Display;System
+Styli=@generic-with-eraser;
+
+[Features]
+Stylus=true
+Touch=false

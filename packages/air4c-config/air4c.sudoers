@@ -1,0 +1,3 @@
+# The first user is an administrator, and may use the fingerprint reader.
+%wheel ALL=(ALL:ALL) ALL
+Defaults pam_service=sudo-air4c, pam_login_service=sudo-air4c
