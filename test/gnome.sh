@@ -53,24 +53,27 @@ is() { # NAME ACTUAL EXPECTED
 running() { # which of the three extensions are on
 	js "['air4c@air4c.local', 'touchup@mityax', 'tabula-osk@besho-sho'].map(u => Main.extensionManager.lookup(u)?.state === 1).join(' ')"
 }
-white() { # is at least 80% of the screen white, within a few seconds?
+white() { # is at least 80% of the screen white, within a few seconds? If not, says why.
+	local why
 	for _ in $(seq 8); do
 		sleep 1
 		# Without windows, nothing makes the shell draw the background again.
 		js "Main.layoutManager._backgroundGroup.first_child?.queue_redraw()" > /dev/null
 		gdbus call --session -d org.gnome.Shell.Screenshot -o /org/gnome/Shell/Screenshot \
 			-m org.gnome.Shell.Screenshot.Screenshot false false "/tmp/$MODE.png" > /dev/null
-		! python3 - "/tmp/$MODE.png" <<-EOF || { echo yes; return; }
+		why=$(python3 - "/tmp/$MODE.png" 2>&1 <<-EOF
 			import gi, sys
 			gi.require_version('GdkPixbuf', '2.0')
 			from gi.repository import GdkPixbuf
 			p = GdkPixbuf.Pixbuf.new_from_file(sys.argv[1])
 			data, row, step = p.get_pixels(), p.get_rowstride(), p.get_n_channels()
 			pixels = [data[y * row + x * step:][:3] for y in range(0, p.get_height(), 20) for x in range(0, p.get_width(), 20)]
-			sys.exit(pixels.count(b'\xff\xff\xff') < 0.8 * len(pixels))
+			white = pixels.count(b'\xff\xff\xff')
+			if white < 0.8 * len(pixels): sys.exit(f'{white} of {len(pixels)} points are white')
 		EOF
+		) && { echo yes; return; }
 	done
-	echo no
+	tail -n1 <<< "$why"
 }
 air4c="Main.extensionManager.lookup('air4c@air4c.local').stateObj"
 
