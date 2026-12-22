@@ -13,6 +13,15 @@ monospace-font-name='JetBrains Mono Medium 11'
 text-scaling-factor=1.2
 show-battery-percentage=true
 
+[org.gnome.desktop.background]
+picture-uri=''
+picture-uri-dark=''
+primary-color='#ffffff'
+
+[org.gnome.desktop.screensaver]
+picture-uri=''
+primary-color='#ffffff'
+
 [org.gnome.desktop.a11y.interface]
 high-contrast=true
 reduced-motion='reduce'
@@ -48,3 +57,4 @@ use-typing-booster=true
 # Needs SSSD. Without it, the lock screen fails and never offers the fingerprint.
 [org.gnome.login-screen]
 enable-switchable-authentication=false
+logo='/usr/share/pixmaps/archlinux-logo-text.svg'

@@ -53,6 +53,25 @@ is() { # NAME ACTUAL EXPECTED
 running() { # which of the three extensions are on
 	js "['air4c@air4c.local', 'touchup@mityax', 'tabula-osk@besho-sho'].map(u => Main.extensionManager.lookup(u)?.state === 1).join(' ')"
 }
+white() { # is at least 80% of the screen white, within a few seconds?
+	for _ in $(seq 8); do
+		sleep 1
+		# Without windows, nothing makes the shell draw the background again.
+		js "Main.layoutManager._backgroundGroup.first_child?.queue_redraw()" > /dev/null
+		gdbus call --session -d org.gnome.Shell.Screenshot -o /org/gnome/Shell/Screenshot \
+			-m org.gnome.Shell.Screenshot.Screenshot false false "/tmp/$MODE.png" > /dev/null
+		! python3 - "/tmp/$MODE.png" <<-EOF || { echo yes; return; }
+			import gi, sys
+			gi.require_version('GdkPixbuf', '2.0')
+			from gi.repository import GdkPixbuf
+			p = GdkPixbuf.Pixbuf.new_from_file(sys.argv[1])
+			data, row, step = p.get_pixels(), p.get_rowstride(), p.get_n_channels()
+			pixels = [data[y * row + x * step:][:3] for y in range(0, p.get_height(), 20) for x in range(0, p.get_width(), 20)]
+			sys.exit(pixels.count(b'\xff\xff\xff') < 0.8 * len(pixels))
+		EOF
+	done
+	echo no
+}
 air4c="Main.extensionManager.lookup('air4c@air4c.local').stateObj"
 
 gnome-shell --headless --virtual-monitor 1860x2480 --unsafe-mode --mode="$MODE" > /tmp/shell.log 2>&1 &
@@ -79,6 +98,9 @@ is "has the refresh button" "$(js "!!Main.panel.statusArea['air4c-refresh']")" t
 icon="Main.panel.statusArea.a11y?.container.visible ?? false"
 is "hides the accessibility icon" "$(js "$icon")" false
 
+js "Main.overview.hide()" > /dev/null
+is "screen is white" "$(white)" yes
+
 if [ "$MODE" = user ]; then
 	js "Main.panel.statusArea['air4c-refresh'].get_first_child().emit('clicked', 1)" > /dev/null
 	sleep 1
@@ -96,6 +118,8 @@ if [ "$MODE" = user ]; then
 	sleep 1
 	is "no keyboard before the prompt is used" \
 		"$(js "Main.screenShield._dialog._authPrompt.contains(global.stage.key_focus)")" false
+	js "Main.screenShield._wakeUpScreen()" > /dev/null
+	is "lock screen is white" "$(white)" yes
 	js "Main.screenShield.deactivate(false)" > /dev/null
 	sleep 2
 	is "unlocks" "$(js Main.sessionMode.currentMode)" user

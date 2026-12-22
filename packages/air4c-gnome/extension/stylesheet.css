@@ -9,8 +9,9 @@
   -st-hfade-offset: 0;
 }
 
-/* Lock screen: black on white */
+/* Login and lock screen: black on white */
 
+.login-dialog,
 .screen-shield-background {
   background: #ffffff;
 }
@@ -20,23 +21,26 @@
 .unlock-dialog-clock .unlock-dialog-clock-time,
 .unlock-dialog-clock .unlock-dialog-clock-date,
 .unlock-dialog .user-widget .user-widget-label,
-.unlock-dialog .login-dialog-prompt-entry StLabel.hint-text,
-.unlock-dialog .login-dialog-message,
-.unlock-dialog .login-dialog-message-hint,
-.unlock-dialog .login-dialog-message-warning,
+.login-dialog .user-widget .user-widget-label,
+.login-dialog-not-listed-label,
+.login-dialog-banner,
+.login-dialog-prompt-entry StLabel.hint-text,
+.login-dialog-message,
+.login-dialog-message-hint,
+.login-dialog-message-warning,
 .unlock-dialog .caps-lock-warning-label,
-.unlock-dialog .login-dialog-auth-list-item-title,
-.unlock-dialog .login-dialog-auth-list-item-subtitle,
-.unlock-dialog .login-dialog-auth-menu-button-indicator,
-.unlock-dialog .login-dialog-auth-menu-button-indicator-description,
-.unlock-dialog .login-dialog-auth-menu-button-indicator-icons StIcon,
+.login-dialog-auth-list-item-title,
+.login-dialog-auth-list-item-subtitle,
+.login-dialog-auth-menu-button-indicator,
+.login-dialog-auth-menu-button-indicator-description,
+.login-dialog-auth-menu-button-indicator-icons StIcon,
 .unlock-dialog-notifications-container .message .message-header,
 .unlock-dialog-notifications-container .unlock-dialog-notification-label {
   color: #000000;
 }
 
 .unlock-dialog-clock .unlock-dialog-clock-hint,
-.unlock-dialog .login-dialog-auth-list-title,
+.login-dialog-auth-list-title,
 .unlock-dialog-notifications-container .message,
 .unlock-dialog-notifications-container .unlock-dialog-notification-source,
 .unlock-dialog-notifications-container .message .message-header .message-expand-button,
@@ -48,27 +52,26 @@
 }
 
 .unlock-dialog .user-widget .user-icon,
-.unlock-dialog .login-dialog-prompt-entry,
-.unlock-dialog .login-dialog-button.next-button,
-.unlock-dialog .login-dialog-button.cancel-button,
-.unlock-dialog .login-dialog-button.switch-user-button {
+.login-dialog .user-widget .user-icon,
+.login-dialog-user-list .login-dialog-user-list-item,
+.login-dialog-not-listed-button,
+.login-dialog-prompt-entry,
+.login-dialog-button {
   color: #000000;
   background-color: #ffffff;
   box-shadow: inset 0 0 0 2px #000000;
 }
 
-.unlock-dialog .login-dialog-prompt-entry {
+.login-dialog-prompt-entry {
   selected-color: #ffffff;
   selection-background-color: #000000;
 }
 
-.unlock-dialog .login-dialog-prompt-entry:focus {
+.login-dialog-prompt-entry:focus {
   box-shadow: inset 0 0 0 3px #000000;
 }
 
-.unlock-dialog .login-dialog-button.next-button:insensitive,
-.unlock-dialog .login-dialog-button.cancel-button:insensitive,
-.unlock-dialog .login-dialog-button.switch-user-button:insensitive {
+.login-dialog-button:insensitive {
   box-shadow: inset 0 0 0 1px #000000;
 }
 
