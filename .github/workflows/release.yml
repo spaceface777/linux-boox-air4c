@@ -40,7 +40,10 @@ jobs:
       - name: Test the packages
         run: $run test/packages.sh build/packages
       - name: Test GNOME
-        run: for mode in user gdm initial-setup; do $run test/gnome.sh build/packages $mode; done
+        run: |
+          # GNOME reads and writes pictures in a sandbox, which Ubuntu forbids.
+          sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
+          for mode in user gdm initial-setup; do $run test/gnome.sh build/packages $mode; done
       - name: Test the boot kernel
         run: |
           $run test/run.sh unpack
