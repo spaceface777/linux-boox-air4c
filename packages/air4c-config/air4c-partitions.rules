@@ -1,3 +1,4 @@
 # Protect Android, the bootloader and the calibration data from mistakes, and
-# keep them out of the file manager. To write one: blockdev --setrw DEVICE
-ACTION!="remove", SUBSYSTEM=="block", KERNEL=="sd*", ENV{DEVTYPE}=="partition", ENV{ID_PART_ENTRY_NAME}!="rawdump", ENV{UDISKS_IGNORE}="1", RUN+="/usr/bin/blockdev --setro $devnode"
+# keep them out of the file manager (vd* is for the test in QEMU). To write one:
+# blockdev --setrw DEVICE
+ACTION!="remove", SUBSYSTEM=="block", KERNEL=="sd*|vd*", ENV{DEVTYPE}=="partition", ENV{ID_PART_ENTRY_NAME}!="rawdump", ENV{UDISKS_IGNORE}="1", RUN+="/usr/bin/blockdev --setro $devnode"
