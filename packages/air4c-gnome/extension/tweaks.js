@@ -26,11 +26,15 @@ export class Tweaks {
             };
         });
 
-        // High contrast is always on, and would always show this icon.
-        Main.panel.statusArea.a11y?.container.hide();
+        // High contrast is always on, and would always show this icon. Locking and
+        // unlocking bring it back.
+        const hide = () => Main.panel.statusArea.a11y?.container.hide();
+        Main.sessionMode.connectObject('updated', hide, this);
+        hide();
     }
 
     destroy() {
+        Main.sessionMode.disconnectObject(this);
         Main.panel.statusArea.a11y?.container.show();
         this._injections.clear();
     }

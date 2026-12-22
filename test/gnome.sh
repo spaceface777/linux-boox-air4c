@@ -76,7 +76,8 @@ is "extensions" "$(running)" "$extensions"
 	js "[...Main.extensionManager._extensions.values()].map(e => e.uuid + ': ' + e.state + ' ' + e.error).join('; ')"
 is "all features work" "$(js "$air4c._features.length")" $features
 is "has the refresh button" "$(js "!!Main.panel.statusArea['air4c-refresh']")" true
-is "hides the accessibility icon" "$(js "Main.panel.statusArea.a11y?.container.visible ?? false")" false
+icon="Main.panel.statusArea.a11y?.container.visible ?? false"
+is "hides the accessibility icon" "$(js "$icon")" false
 
 if [ "$MODE" = user ]; then
 	js "Main.panel.statusArea['air4c-refresh'].get_first_child().emit('clicked', 1)" > /dev/null
@@ -88,6 +89,7 @@ if [ "$MODE" = user ]; then
 	sleep 3
 	is "locks" "$(js Main.sessionMode.currentMode)" unlock-dialog
 	is "extensions while locked" "$(running)" "$extensions"
+	is "hides the accessibility icon while locked" "$(js "$icon")" false
 	is "plain colours while locked" "$(js "Main.uiGroup.get_effects().length")" 0
 	is "lock screen blur" "$(js "[...Main.screenShield._dialog._backgroundGroup].map(w => w.get_effect('blur').radius).join()")" 8
 	js "Main.screenShield._dialog._ensureAuthPrompt()" > /dev/null
@@ -97,6 +99,7 @@ if [ "$MODE" = user ]; then
 	js "Main.screenShield.deactivate(false)" > /dev/null
 	sleep 2
 	is "unlocks" "$(js Main.sessionMode.currentMode)" user
+	is "hides the accessibility icon after unlocking" "$(js "$icon")" false
 
 	is "enhances colours" "$(js "Main.uiGroup.get_effects().length")" 1
 	js "Main.extensionManager.disableExtension('air4c@air4c.local')" > /dev/null
