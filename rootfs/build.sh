@@ -1,0 +1,29 @@
+#!/bin/bash
+# build.sh: makes build/rootfs.img, using the packages from packages/build.sh.
+# Runs in the container from ../Dockerfile, with --privileged.
+set -euo pipefail
+cd "$(dirname "$0")"
+stage=/tmp/stage root=$stage/@ img=../build/rootfs.img
+mkdir -p $root $stage/@home
+
+mapfile -t packages < <(grep -v -e '^#' -e '^$' packages)
+pacstrap -cG $root "${packages[@]}"
+cp -r --no-preserve=mode,ownership files/. $root
+mkdir $root/.base
+gpg --dearmor < /root/arch.key > $root/usr/share/pacman/keyrings/drzee.gpg
+echo 9B2C213B21883BB65CE2FB900CF25682E6BA0751:4: > $root/usr/share/pacman/keyrings/drzee-trusted
+arch-chroot $root systemctl enable gdm NetworkManager systemd-timesyncd \
+	power-profiles-daemon pacman-keyring tqftpserv air4c-started
+: > $root/etc/machine-id
+
+# Share equal files. mkfs then writes everything tightly packed and in one piece,
+# with the strongest compression, which reads as fast as the weakest. The tablet
+# grows the file system to the size of the partition.
+hardlink -q $root/usr
+rm -f $img
+truncate -s 16G $img
+mkfs.btrfs -q -L air4c --sectorsize 4096 --rootdir $stage --subvol @ --subvol @home \
+	--compress zstd:15 --shrink $img
+mount -o loop $img /mnt
+btrfs -q subvolume snapshot -r /mnt/@ /mnt/@base
+./shrink.sh /mnt $img

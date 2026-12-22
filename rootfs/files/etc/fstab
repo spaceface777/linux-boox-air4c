@@ -1,0 +1,4 @@
+# @base is the untouched standard system. rootfs/changes.sh compares with it.
+PARTLABEL=rawdump  /       btrfs  subvol=@,compress=zstd:4,noatime,x-systemd.growfs  0 0
+PARTLABEL=rawdump  /home   btrfs  subvol=@home,compress=zstd:4,noatime               0 0
+PARTLABEL=rawdump  /.base  btrfs  subvol=@base,ro,noatime,nofail                     0 0
