@@ -4,6 +4,7 @@
 #   docker run --rm -v "$PWD:/repo" air4c packages/build.sh
 #   docker run --rm -v "$PWD:/repo" air4c test/packages.sh build/packages
 #   docker run --rm -v "$PWD:/repo" --privileged air4c test/gnome.sh build/packages user
+#   docker run --rm -v "$PWD:/repo" --privileged air4c rootfs/build.sh
 
 FROM alpine AS bootstrap
 ARG URL=https://arch-linux-repo.drzee.net/arch
@@ -25,11 +26,12 @@ RUN sed -i 's/^\(CheckSpace\|DownloadUser\)/#\1/' /etc/pacman.conf && \
 	pacman-key --populate && \
 	pacman-key --add /root/arch.key && \
 	pacman-key --lsign-key 9B2C213B21883BB65CE2FB900CF25682E6BA0751 && \
-	pacman -Syu --noconfirm --needed base-devel \
-		fprintd gdm gnome-initial-setup ibus-typing-booster libssc libwacom python-dbusmock \
+	pacman -Syu --noconfirm --needed base-devel arch-install-scripts btrfs-progs duperemove \
+		fprintd gdm gnome-initial-setup ibus-typing-booster jq libssc libwacom python-dbusmock \
 		ttf-atkinson-hyperlegible ttf-jetbrains-mono zram-generator && \
 	pacman -Scc --noconfirm
 RUN echo 'OPTIONS+=(!debug)' >> /etc/makepkg.conf && \
 	useradd -m builder && \
-	echo 'builder ALL=(ALL) NOPASSWD: ALL' | install -m440 /dev/stdin /etc/sudoers.d/builder
+	echo 'builder ALL=(ALL) NOPASSWD: ALL' | install -m440 /dev/stdin /etc/sudoers.d/builder && \
+	printf '%s\n' '[air4c]' 'SigLevel = Optional TrustAll' 'Server = file:///repo/build/packages' >> /etc/pacman.conf
 WORKDIR /repo

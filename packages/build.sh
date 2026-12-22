@@ -10,11 +10,6 @@ export PKGDEST=$out SRCDEST=$(realpath ..)/build/sources BUILDDIR=/tmp/build MAK
 install -d -m777 "$PKGDEST" "$SRCDEST" $BUILDDIR
 
 [ -e "$out/air4c.db" ] || repo-add -q "$out/air4c.db.tar.gz"
-cat >> /etc/pacman.conf <<EOF
-[air4c]
-SigLevel = Optional TrustAll
-Server = file://$out
-EOF
 
 # Later packages need the earlier ones.
 [ $# -gt 0 ] || set -- qrtr rmtfs tqftpserv hexagonrpc iio-sensor-proxy-air4c \
@@ -23,5 +18,6 @@ for package; do
 	echo "== $package"
 	pacman -Sy > /dev/null
 	(cd "$package" && runuser -u builder -- makepkg -sf --noconfirm)
-	repo-add -qR "$out/air4c.db.tar.gz" "$(cd "$package" && runuser -u builder -- makepkg --packagelist)"
+	mapfile -t files < <(cd "$package" && runuser -u builder -- makepkg --packagelist)
+	repo-add -qR "$out/air4c.db.tar.gz" "${files[@]}"
 done
