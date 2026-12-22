@@ -4,8 +4,8 @@
 #   docker run --rm -v "$PWD:/repo" air4c packages/build.sh
 #   docker run --rm -v "$PWD:/repo" air4c test/packages.sh build/packages
 #   docker run --rm -v "$PWD:/repo" --privileged air4c test/gnome.sh build/packages user
-#   docker run --rm -v "$PWD:/repo" --privileged air4c rootfs/build.sh
-#   docker run --rm -v "$PWD:/repo" --privileged air4c test/rootfs.sh disk && test/rootfs.sh run
+#   docker run --rm -v "$PWD:/repo" --privileged -v /dev:/dev air4c rootfs/build.sh
+#   docker run --rm -v "$PWD:/repo" --privileged -v /dev:/dev air4c test/rootfs.sh disk && test/rootfs.sh run
 
 FROM alpine AS bootstrap
 ARG URL=https://arch-linux-repo.drzee.net/arch

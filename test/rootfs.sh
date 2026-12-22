@@ -1,5 +1,5 @@
 #!/bin/bash
-# rootfs.sh disk: in the container from ../Dockerfile, with --privileged: puts
+# rootfs.sh disk: in the container from ../Dockerfile, with --privileged -v /dev:/dev: puts
 #   build/rootfs.img on a disk like the tablet's, with a test inside.
 # rootfs.sh run: on Linux or macOS with qemu-system-aarch64: starts it, shows the
 #   result, and saves a picture of the screen in build/test.

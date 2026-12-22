@@ -1,7 +1,7 @@
 #!/bin/bash
 # profile.sh PROFILE: makes build/rootfs-profile.img from build/rootfs.img, for
 # a tablet that is set up your way from the start. Runs in the container from
-# ../Dockerfile, with --privileged.
+# ../Dockerfile, with --privileged -v /dev:/dev.
 #
 # PROFILE is a folder with any of these, which changes.sh makes.
 #   packages          more packages
