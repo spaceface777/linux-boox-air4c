@@ -3,9 +3,10 @@
 # a tablet that is set up your way from the start. Runs in the container from
 # ../Dockerfile, with --privileged -v /dev:/dev.
 #
-# PROFILE is a folder with any of these, which changes.sh makes.
+# PROFILE is a folder with any of these. changes.sh makes all but "files".
 #   packages          more packages
-#   system.tar.zst    files to copy over the system
+#   files             a folder to copy over the system
+#   system.tar.zst    the same, with owners and permissions
 #   home.tar.zst      files to copy into /home
 #   setup             a script to run inside the system at the end, for the users
 set -euo pipefail
@@ -24,6 +25,7 @@ if [ -e "$profile/packages" ]; then
 	mapfile -t packages < <(grep -v -e '^#' -e '^$' "$profile/packages")
 	pacstrap -cG $root "${packages[@]}"
 fi
+[ ! -e "$profile/files" ] || cp -r --no-preserve=mode,ownership "$profile/files/." $root
 for part in system home; do
 	[ ! -e "$profile/$part.tar.zst" ] ||
 		tar --xattrs --acls --numeric-owner -C $root -xpf "$profile/$part.tar.zst"
