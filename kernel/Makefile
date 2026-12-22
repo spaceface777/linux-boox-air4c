@@ -5,7 +5,7 @@ SHA256  := 59e4a4492710120c2bbbb4308a230137d40e5c3addfda656ef443153f02c5db6
 
 BUILD   ?= $(CURDIR)/../build
 TREE    := $(BUILD)/linux-$(VERSION)
-TARBALL := $(TREE).tar.xz
+TARBALL := $(CURDIR)/../build/sources/linux-$(VERSION).tar.xz
 KMAKE    = $(MAKE) -C $(TREE) ARCH=arm64 LLVM=1 KCFLAGS=-mcpu=cortex-a77
 # Strict: stops if the kernel drops an option we ask for
 MERGE    = cd $(TREE) && ARCH=arm64 LLVM=1 scripts/kconfig/merge_config.sh -s
@@ -20,7 +20,7 @@ air4c: $(TREE)/.patched
 boot: $(TREE)/.patched
 	mkdir -p $(BUILD)/boot
 	+$(MERGE) -n -O $(BUILD)/boot $(CURDIR)/boot.config
-	+$(KMAKE) O=$(BUILD)/boot Image.gz
+	+$(KMAKE) O=$(BUILD)/boot DTC_FLAGS=-@ Image.gz qcom/air4c.dtb
 
 # Used by packages/linux-air4c
 install:
@@ -30,6 +30,7 @@ install:
 
 $(TREE)/.patched: air4c.dts $(wildcard patches/*) $(shell find sources -type f) | $(TARBALL)
 	rm -rf $(TREE)
+	mkdir -p $(BUILD)
 	tar -C $(BUILD) -xf $(TARBALL)
 	cat patches/*.patch | patch -d $(TREE) -p1
 	cp -r sources/. $(TREE)
@@ -37,7 +38,7 @@ $(TREE)/.patched: air4c.dts $(wildcard patches/*) $(shell find sources -type f) 
 	touch $@
 
 $(TARBALL):
-	mkdir -p $(BUILD)
+	mkdir -p $(@D)
 	curl -fL -o $@.tmp https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-$(VERSION).tar.xz
 	echo "$(SHA256)  $@.tmp" | sha256sum -c
 	mv $@.tmp $@
