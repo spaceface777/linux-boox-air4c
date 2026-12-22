@@ -1,0 +1,24 @@
+# The kernel from ../../kernel. The boot kernel starts it from /boot.
+pkgname=linux-air4c
+pkgver=7.4
+pkgrel=1
+pkgdesc='Linux for the BOOX Note Air 4C'
+arch=(aarch64)
+url=https://www.kernel.org
+license=(GPL-2.0-only)
+depends=(kmod)
+makedepends=(bc clang lld llvm python)
+options=(!debug !strip)
+source=(cmdline)
+sha256sums=(SKIP)
+
+build() {
+	make -C "$startdir/../../kernel" BUILD="$srcdir" air4c
+}
+
+package() {
+	make -C "$startdir/../../kernel" BUILD="$srcdir" DESTDIR="$pkgdir" install
+	install -Dm644 cmdline -t "$pkgdir/boot"
+	# These point into the build folder.
+	rm -f "$pkgdir"/usr/lib/modules/*/build
+}

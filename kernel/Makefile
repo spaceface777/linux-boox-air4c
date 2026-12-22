@@ -22,6 +22,12 @@ boot: $(TREE)/.patched
 	+$(MERGE) -n -O $(BUILD)/boot $(CURDIR)/boot.config
 	+$(KMAKE) O=$(BUILD)/boot Image.gz
 
+# Used by packages/linux-air4c
+install:
+	+$(KMAKE) O=$(BUILD)/air4c INSTALL_MOD_PATH=$(DESTDIR)/usr DEPMOD=true modules_install
+	install -Dm644 -t $(DESTDIR)/boot $(BUILD)/air4c/arch/arm64/boot/Image \
+		$(BUILD)/air4c/arch/arm64/boot/dts/qcom/air4c.dtb
+
 $(TREE)/.patched: air4c.dts $(wildcard patches/*) $(shell find sources -type f) | $(TARBALL)
 	rm -rf $(TREE)
 	tar -C $(BUILD) -xf $(TARBALL)
@@ -36,4 +42,4 @@ $(TARBALL):
 	echo "$(SHA256)  $@.tmp" | sha256sum -c
 	mv $@.tmp $@
 
-.PHONY: all air4c boot
+.PHONY: all air4c boot install
