@@ -1,0 +1,139 @@
+/* Pure black and white, without shadows and gradients, which E Ink shows as
+ * grey bands. An extension's rules always win over GNOME's own. */
+
+* {
+  box-shadow: none;
+  text-shadow: none;
+  icon-shadow: none;
+  -st-vfade-offset: 0;
+  -st-hfade-offset: 0;
+}
+
+/* Lock screen: black on white */
+
+.screen-shield-background {
+  background: #ffffff;
+}
+
+.unlock-dialog,
+.unlock-dialog-clock,
+.unlock-dialog-clock .unlock-dialog-clock-time,
+.unlock-dialog-clock .unlock-dialog-clock-date,
+.unlock-dialog .user-widget .user-widget-label,
+.unlock-dialog .login-dialog-prompt-entry StLabel.hint-text,
+.unlock-dialog .login-dialog-message,
+.unlock-dialog .login-dialog-message-hint,
+.unlock-dialog .login-dialog-message-warning,
+.unlock-dialog .caps-lock-warning-label,
+.unlock-dialog .login-dialog-auth-list-item-title,
+.unlock-dialog .login-dialog-auth-list-item-subtitle,
+.unlock-dialog .login-dialog-auth-menu-button-indicator,
+.unlock-dialog .login-dialog-auth-menu-button-indicator-description,
+.unlock-dialog .login-dialog-auth-menu-button-indicator-icons StIcon,
+.unlock-dialog-notifications-container .message .message-header,
+.unlock-dialog-notifications-container .unlock-dialog-notification-label {
+  color: #000000;
+}
+
+.unlock-dialog-clock .unlock-dialog-clock-hint,
+.unlock-dialog .login-dialog-auth-list-title,
+.unlock-dialog-notifications-container .message,
+.unlock-dialog-notifications-container .unlock-dialog-notification-source,
+.unlock-dialog-notifications-container .message .message-header .message-expand-button,
+.unlock-dialog-notifications-container .message .message-header .message-close-button,
+.unlock-dialog-notifications-container .notification-button {
+  color: #000000;
+  background-color: #ffffff;
+  border: 2px solid #000000;
+}
+
+.unlock-dialog .user-widget .user-icon,
+.unlock-dialog .login-dialog-prompt-entry,
+.unlock-dialog .login-dialog-button.next-button,
+.unlock-dialog .login-dialog-button.cancel-button,
+.unlock-dialog .login-dialog-button.switch-user-button {
+  color: #000000;
+  background-color: #ffffff;
+  box-shadow: inset 0 0 0 2px #000000;
+}
+
+.unlock-dialog .login-dialog-prompt-entry {
+  selected-color: #ffffff;
+  selection-background-color: #000000;
+}
+
+.unlock-dialog .login-dialog-prompt-entry:focus {
+  box-shadow: inset 0 0 0 3px #000000;
+}
+
+.unlock-dialog .login-dialog-button.next-button:insensitive,
+.unlock-dialog .login-dialog-button.cancel-button:insensitive,
+.unlock-dialog .login-dialog-button.switch-user-button:insensitive {
+  box-shadow: inset 0 0 0 1px #000000;
+}
+
+.unlock-dialog-notification-count-text {
+  color: #ffffff;
+  background-color: #000000;
+}
+
+/* Top bar and menus: white on black */
+
+#panel {
+  background-color: #000000;
+}
+
+.popup-menu-content,
+.popup-menu-content .icon-button,
+.popup-menu-item,
+.candidate-popup-content,
+.quick-settings,
+.quick-settings .icon-button,
+.quick-toggle,
+.quick-toggle-menu,
+.quick-toggle-has-menu .quick-toggle-menu-button,
+.calendar,
+.calendar .calendar-day,
+.calendar .calendar-day-heading,
+.calendar .calendar-month-header .pager-button,
+.calendar .calendar-week-number,
+.datemenu-today-button,
+.message-list,
+.message-list-controls .message-list-clear-button,
+.message,
+.message .message-header .message-expand-button,
+.message .message-header .message-close-button,
+.notification-button,
+.events-button,
+.world-clocks-button,
+.weather-button {
+  color: #ffffff;
+  background-color: #000000;
+}
+
+.popup-menu-content,
+.candidate-popup-content,
+.quick-toggle,
+.quick-toggle-has-menu .quick-toggle-menu-button,
+.message,
+.message-list-controls .message-list-clear-button,
+.notification-button,
+.events-button,
+.world-clocks-button,
+.weather-button {
+  border: 2px solid #ffffff;
+}
+
+.popup-menu-item:checked,
+.quick-settings .icon-button:checked,
+.quick-toggle:checked,
+.quick-toggle-has-menu:checked .quick-toggle,
+.quick-toggle-has-menu .quick-toggle-menu-button:checked,
+.calendar .calendar-day.calendar-today {
+  color: #000000;
+  background-color: #ffffff;
+}
+
+.quick-settings-system-item .power-item {
+  border: none;
+}

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.air4c" path="/org/gnome/shell/extensions/air4c/">
+    <key name="show-refresh-button" type="b"><default>true</default></key>
+    <key name="refresh-on-display-change" type="b"><default>true</default></key>
+    <key name="refresh-on-workspace-switch" type="b"><default>true</default></key>
+    <key name="hide-brightness-popup" type="b"><default>true</default></key>
+    <key name="lock-blur" type="i"><range min="0" max="60"/><default>8</default></key>
+    <key name="enhance-colours" type="b"><default>false</default></key>
+    <key name="contrast" type="d"><range min="0" max="100"/><default>100</default></key>
+    <key name="saturation" type="d"><range min="0" max="1000"/><default>300</default></key>
+    <key name="black-point" type="d"><range min="0" max="40"/><default>0</default></key>
+    <key name="white-point" type="d"><range min="60" max="100"/><default>100</default></key>
+    <key name="gamma" type="d"><range min="50" max="200"/><default>100</default></key>
+  </schema>
+</schemalist>
