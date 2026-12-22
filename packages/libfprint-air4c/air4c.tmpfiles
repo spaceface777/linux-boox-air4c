@@ -1,0 +1,2 @@
+# Fingerprints, encrypted by the fingerprint app
+d /var/lib/air4c-fp 0700 root root -

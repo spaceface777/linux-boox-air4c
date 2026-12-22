@@ -1,0 +1,37 @@
+# Arch's libfprint with a driver for the tablet's fingerprint reader
+pkgname=libfprint-air4c
+_pkgname=libfprint
+pkgver=1.94.100
+pkgrel=1
+pkgdesc='Library for fingerprint readers, with BOOX Note Air 4C support'
+arch=(aarch64)
+url=https://fprint.freedesktop.org
+license=(LGPL-2.1-or-later)
+depends=(glib2 glibc libgcc libgudev libgusb openssl pixman)
+makedepends=(glib2-devel gobject-introspection meson)
+provides=($_pkgname=$pkgver libfprint-2.so)
+conflicts=($_pkgname)
+source=(https://gitlab.freedesktop.org/libfprint/libfprint/-/archive/v$pkgver/libfprint-v$pkgver.tar.gz
+	air4cmoc.patch
+	air4c.conf
+	air4c.rules
+	air4c.tmpfiles)
+sha256sums=(edc90e02f330a7595ceaf37f2c6ec32ed43541347fe936d3273b0bb2524fd19c
+	SKIP SKIP SKIP SKIP)
+
+prepare() {
+	patch -d $_pkgname-v$pkgver -p1 < air4cmoc.patch
+}
+
+build() {
+	arch-meson $_pkgname-v$pkgver build -D doc=false -D gtk-examples=false \
+		-D installed-tests=false -D udev_hwdb=disabled
+	meson compile -C build
+}
+
+package() {
+	meson install -C build --destdir "$pkgdir"
+	install -Dm644 air4c.conf -t "$pkgdir/usr/lib/systemd/system/fprintd.service.d"
+	install -Dm644 air4c.rules "$pkgdir/usr/lib/udev/rules.d/70-libfprint-air4c.rules"
+	install -Dm644 air4c.tmpfiles "$pkgdir/usr/lib/tmpfiles.d/libfprint-air4c.conf"
+}

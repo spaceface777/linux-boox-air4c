@@ -1,0 +1,2 @@
+# Start fprintd early, so the first fingerprint does not have to wait
+SUBSYSTEM=="misc", KERNEL=="air4c-qsee", TAG+="systemd", ENV{SYSTEMD_WANTS}+="fprintd.service"
