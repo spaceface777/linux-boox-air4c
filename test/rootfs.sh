@@ -1,6 +1,7 @@
 #!/bin/bash
 # rootfs.sh disk: in the container from ../Dockerfile, with --privileged -v /dev:/dev: puts
 #   build/rootfs.img on a disk like the tablet's, with a test inside.
+#   Needs build/boot.img too.
 # rootfs.sh run: on Linux or macOS with qemu-system-aarch64: starts it, shows the
 #   result, and saves a picture of the screen in build/test.
 set -euo pipefail
@@ -26,8 +27,9 @@ disk)
 		echo "info  image: $(($(stat -c %s rootfs.img) >> 20)) MiB, files fill $((used * 100 / total))% of their space"
 		[ $((used * 100 / total)) -ge 98 ] || { echo "FAIL  image: badly packed"; exit 1; }
 	}
-	cp /mnt/boot/{Image,cmdline} test/
-	echo 1 > /mnt/boot/tries
+	unpack_bootimg --boot_img boot.img --out test > test/info
+	gzip -dc test/kernel > test/Image
+	sed -i 's/$/ console=ttyAMA0/' /mnt/boot/cmdline
 	install -m755 ../test/rootfs-inside.sh /mnt/usr/local/bin/air4c-test
 	cat > /mnt/etc/systemd/system/air4c-test.service <<-EOF
 		[Unit]
@@ -61,12 +63,14 @@ run)
 			sleep 1
 		done
 		echo quit 2> /dev/null || true
-	} | qemu-system-aarch64 -machine virt,gic-version=3 -accel kvm -accel hvf -accel tcg \
+	} | qemu-system-aarch64 -machine virt,gic-version=3,its=off,dtb-randomness=off \
+		-accel kvm -accel hvf -accel tcg \
 		-cpu max -smp 4 -m 3G -nodefaults -display none -monitor stdio -serial file:test/rootfs.log \
 		-device virtio-gpu-device,xres=1860,yres=2480 -device virtio-tablet-device \
 		-drive if=none,id=disk,format=raw,file=test/disk.img,snapshot=on -device virtio-blk-device,drive=disk \
 		-global virtio-mmio.force-legacy=false \
-		-kernel test/Image -append "$(cat test/cmdline) console=ttyAMA0" > /dev/null
+		-kernel test/Image -initrd test/ramdisk \
+		-append "$(sed -n 's/^command line args: //p' test/info)" > /dev/null
 	log=$(tr -d '\r' < test/rootfs.log | grep -aE '^(ok|FAIL|info|done|      [^ ])')
 	echo "$log"
 	waited=$(grep -aoE 'A stop job is running for [^(]*' test/rootfs.log | sort -u || true)
