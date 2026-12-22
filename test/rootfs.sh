@@ -80,11 +80,16 @@ run)
 		-append "$(sed -n 's/^command line args: //p' test/info)" > /dev/null
 	log=$(tr -d '\r' < test/rootfs.log | grep -aE '^(ok|FAIL|info|done|      [^ ])' || true)
 	echo "$log"
-	if ! grep -q 'A stop job is running' test/rootfs.log && grep -q 'reboot: Power down' test/rootfs.log; then
+	# Emulated, GNOME's session needs some seconds to stop. Any other wait is a fault.
+	fine='^$'
+	[ -z "${TIMEOUT:-}" ] || fine='User Mana.*UID [0-9]+ \([0-9]+s'
+	waits=$(grep -a 'A stop job is running' test/rootfs.log | grep -vE "$fine" || true)
+	if [ -z "$waits" ] && grep -q 'reboot: Power down' test/rootfs.log; then
 		echo "ok    shuts down without waiting"
 	else
 		echo "FAIL  shuts down without waiting"
 		tail -n 60 test/rootfs.log
+		tail -n 1 <<< "$waits"
 		exit 1
 	fi
 	grep -q '^done' <<< "$log" && ! grep -q '^FAIL' <<< "$log"
