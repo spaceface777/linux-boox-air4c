@@ -10,8 +10,19 @@ mapfile -t packages < <(grep -v -e '^#' -e '^$' packages)
 pacstrap -cG $root "${packages[@]}"
 cp -r --no-preserve=mode,ownership files/. $root
 mkdir $root/.base
-gpg --dearmor < /root/arch.key > $root/usr/share/pacman/keyrings/drzee.gpg
-echo 9B2C213B21883BB65CE2FB900CF25682E6BA0751:4: > $root/usr/share/pacman/keyrings/drzee-trusted
+
+# The tablet trusts the packages from drzee and ours.
+for key in /root/arch.key ../packages/air4c.key; do
+	name=$root/usr/share/pacman/keyrings/$(basename $key .key)
+	gpg --dearmor < $key > $name.gpg
+	gpg --show-keys --with-colons $key | awk -F: '/^fpr/ {print $10 ":4:"; exit}' > $name-trusted
+done
+cat >> $root/etc/pacman.conf <<EOF
+
+[air4c]
+Server = https://github.com/spaceface777/linux-boox-air4c/releases/latest/download
+EOF
+
 arch-chroot $root systemctl enable gdm NetworkManager systemd-timesyncd \
 	power-profiles-daemon pacman-keyring tqftpserv air4c-started
 : > $root/etc/machine-id
