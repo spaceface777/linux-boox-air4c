@@ -42,7 +42,9 @@ boot() {
 		return
 	fi
 	save_modem_data || echo "boot: could not copy the modem data"
-	kexec -c -l Image --dtb=air4c.dtb --command-line="$(cat cmdline)" || return
+	# QEMU brings its own device tree
+	grep -q onyx /proc/device-tree/compatible && dtb=--dtb=air4c.dtb
+	kexec -c -l Image $dtb --command-line="$(cat cmdline)" || return
 	# The running system deletes this file once it is up.
 	echo $((tries + 1)) > tries
 	cd / && umount /mnt && kexec -e

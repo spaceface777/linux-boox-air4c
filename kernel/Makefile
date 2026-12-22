@@ -7,17 +7,19 @@ BUILD   ?= $(CURDIR)/../build
 TREE    := $(BUILD)/linux-$(VERSION)
 TARBALL := $(TREE).tar.xz
 KMAKE    = $(MAKE) -C $(TREE) ARCH=arm64 LLVM=1 KCFLAGS=-mcpu=cortex-a77
+# Strict: stops if the kernel drops an option we ask for
+MERGE    = cd $(TREE) && ARCH=arm64 LLVM=1 scripts/kconfig/merge_config.sh -s
 
 all: air4c boot
 
 air4c: $(TREE)/.patched
 	mkdir -p $(BUILD)/air4c
-	cp air4c.config $(BUILD)/air4c/.config
-	+$(KMAKE) O=$(BUILD)/air4c olddefconfig
+	+$(MERGE) -O $(BUILD)/air4c $(CURDIR)/air4c.config
 	+$(KMAKE) O=$(BUILD)/air4c DTC_FLAGS=-@ Image modules qcom/air4c.dtb
 
 boot: $(TREE)/.patched
-	+$(KMAKE) O=$(BUILD)/boot KCONFIG_ALLCONFIG=$(CURDIR)/boot.config allnoconfig
+	mkdir -p $(BUILD)/boot
+	+$(MERGE) -n -O $(BUILD)/boot $(CURDIR)/boot.config
 	+$(KMAKE) O=$(BUILD)/boot Image.gz
 
 $(TREE)/.patched: air4c.dts $(wildcard patches/*) $(shell find sources -type f) | $(TARBALL)
