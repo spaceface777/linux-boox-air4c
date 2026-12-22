@@ -11,7 +11,7 @@ check() { # NAME COMMAND...: the command must succeed
 	fi
 }
 is() { [ "$1" = "$2" ] || { echo "got '$1' instead of '$2'"; false; }; }
-wait_for() { for _ in $(seq 60); do ! "$@" > /dev/null 2>&1 || return 0; sleep 1; done; "$@"; }
+wait_for() { for _ in $(seq "$TIMEOUT"); do ! "$@" > /dev/null 2>&1 || return 0; sleep 1; done; "$@"; }
 
 echo # after the kernel's messages
 services() {

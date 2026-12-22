@@ -3,6 +3,7 @@
 #   build/rootfs.img on a disk like the tablet's, with a test inside.
 # rootfs.sh run: on Linux or macOS with qemu-system-aarch64, after "run.sh unpack":
 #   starts it with the boot kernel, shows the result, and saves a picture of the screen in build/test.
+# ACCEL and TIMEOUT (seconds) are for computers that can only emulate, like GitHub's.
 set -euo pipefail
 cd "$(dirname "$0")/../build"
 mkdir -p test
@@ -33,11 +34,21 @@ disk)
 		After=graphical.target air4c-started.service pacman-keyring.service
 		[Service]
 		Type=oneshot
+		Environment=TIMEOUT=${TIMEOUT:-60}
 		ExecStart=/usr/local/bin/air4c-test
 		StandardOutput=file:/dev/ttyAMA0
 		StandardError=inherit
 	EOF
 	ln -s ../air4c-test.service /mnt/etc/systemd/system/graphical.target.wants/
+	if [ -n "${TIMEOUT:-}" ]; then
+		for manager in system user; do
+			install -Dm644 /dev/stdin /mnt/etc/systemd/$manager.conf.d/test.conf <<-EOF
+				[Manager]
+				DefaultTimeoutStartSec=$TIMEOUT
+				DefaultDeviceTimeoutSec=$TIMEOUT
+			EOF
+		done
+	fi
 	# The login prompt would cut off the test's messages.
 	ln -s /dev/null /mnt/etc/systemd/system/serial-getty@ttyAMA0.service
 	umount /mnt
@@ -54,27 +65,26 @@ run)
 			sleep 1
 		done
 		echo "screendump test/screen.png -f png"
-		# It turns itself off after 5 seconds. Allow 10 more.
-		for _ in $(seq 15); do
+		# It turns itself off after 5 seconds.
+		for _ in $(seq "${TIMEOUT:-15}"); do
 			! grep -q 'reboot: Power down' test/rootfs.log || break
 			sleep 1
 		done
 		echo quit 2> /dev/null || true
 	} | qemu-system-aarch64 -machine virt,gic-version=3,its=off,dtb-randomness=off \
-		-accel kvm -accel hvf -cpu host -smp 4 -m 3G -nodefaults -display none -monitor stdio -serial file:test/rootfs.log \
+		${ACCEL:--accel kvm -accel hvf -cpu host} -smp 4 -m 3G -nodefaults -display none -monitor stdio -serial file:test/rootfs.log \
 		-device virtio-gpu-device,xres=1860,yres=2480 -device virtio-tablet-device \
 		-drive if=none,id=disk,format=raw,file=test/disk.img,snapshot=on -device virtio-blk-device,drive=disk \
 		-global virtio-mmio.force-legacy=false \
 		-kernel test/Image -initrd test/ramdisk \
 		-append "$(sed -n 's/^command line args: //p' test/info)" > /dev/null
-	log=$(tr -d '\r' < test/rootfs.log | grep -aE '^(ok|FAIL|info|done|      [^ ])')
+	log=$(tr -d '\r' < test/rootfs.log | grep -aE '^(ok|FAIL|info|done|      [^ ])' || true)
 	echo "$log"
-	waited=$(grep -aoE 'A stop job is running for [^(]*' test/rootfs.log | sort -u || true)
-	if [ -z "$waited" ] && grep -q 'reboot: Power down' test/rootfs.log; then
+	if ! grep -q 'A stop job is running' test/rootfs.log && grep -q 'reboot: Power down' test/rootfs.log; then
 		echo "ok    shuts down without waiting"
 	else
 		echo "FAIL  shuts down without waiting"
-		echo "      $waited"
+		tail -n 60 test/rootfs.log
 		exit 1
 	fi
 	grep -q '^done' <<< "$log" && ! grep -q '^FAIL' <<< "$log"

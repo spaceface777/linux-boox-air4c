@@ -1,6 +1,7 @@
 #!/bin/sh
 # run.sh unpack: in the container from ../Dockerfile: takes build/boot.img apart.
 # run.sh run: on Linux or macOS with qemu-system-aarch64: starts the boot kernel.
+#   ACCEL and TIMEOUT (seconds) are for computers that can only emulate, like GitHub's.
 set -eu
 cd "$(dirname "$0")/../build"
 mkdir -p test
@@ -18,8 +19,8 @@ unpack)
 run)
 	echo "The boot kernel starts, and restarts if there is neither Linux nor USB"
 	# A boot kernel that dies says nothing, and would run forever.
-	timeout 60 qemu-system-aarch64 -machine virt,gic-version=3,its=off,dtb-randomness=off \
-		-accel kvm -accel hvf -cpu host -smp 2 -m 1G \
+	timeout "${TIMEOUT:-60}" qemu-system-aarch64 -machine virt,gic-version=3,its=off,dtb-randomness=off \
+		${ACCEL:--accel kvm -accel hvf -cpu host} -smp 2 -m 1G \
 		-nodefaults -nographic -serial stdio -no-reboot \
 		-kernel test/Image -initrd test/ramdisk \
 		-append "$(sed -n 's/^command line args: //p' test/info) panic=1" < /dev/null | tee test/log
