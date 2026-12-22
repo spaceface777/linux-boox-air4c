@@ -1,9 +1,8 @@
 #!/bin/bash
 # rootfs.sh disk: in the container from ../Dockerfile, with --privileged -v /dev:/dev: puts
 #   build/rootfs.img on a disk like the tablet's, with a test inside.
-#   Needs build/boot.img too.
-# rootfs.sh run: on Linux or macOS with qemu-system-aarch64: starts it, shows the
-#   result, and saves a picture of the screen in build/test.
+# rootfs.sh run: on Linux or macOS with qemu-system-aarch64, after "run.sh unpack":
+#   starts it with the boot kernel, shows the result, and saves a picture of the screen in build/test.
 set -euo pipefail
 cd "$(dirname "$0")/../build"
 mkdir -p test
@@ -27,8 +26,6 @@ disk)
 		echo "info  image: $(($(stat -c %s rootfs.img) >> 20)) MiB, files fill $((used * 100 / total))% of their space"
 		[ $((used * 100 / total)) -ge 98 ] || { echo "FAIL  image: badly packed"; exit 1; }
 	}
-	unpack_bootimg --boot_img boot.img --out test > test/info
-	gzip -dc test/kernel > test/Image
 	sed -i 's/$/ console=ttyAMA0/' /mnt/boot/cmdline
 	install -m755 ../test/rootfs-inside.sh /mnt/usr/local/bin/air4c-test
 	cat > /mnt/etc/systemd/system/air4c-test.service <<-EOF
@@ -47,7 +44,7 @@ disk)
 	cp --sparse=always $disk test/disk.img
 	;;
 run)
-	rm -f test/screen.png
+	rm -f test/screen.png test/rootfs.log
 	timeout=${TIMEOUT:-120}
 	{
 		trap '' PIPE # QEMU is gone if the system turned itself off
@@ -64,8 +61,7 @@ run)
 		done
 		echo quit 2> /dev/null || true
 	} | qemu-system-aarch64 -machine virt,gic-version=3,its=off,dtb-randomness=off \
-		-accel kvm -accel hvf -accel tcg \
-		-cpu max -smp 4 -m 3G -nodefaults -display none -monitor stdio -serial file:test/rootfs.log \
+		-accel kvm -accel hvf -cpu host -smp 4 -m 3G -nodefaults -display none -monitor stdio -serial file:test/rootfs.log \
 		-device virtio-gpu-device,xres=1860,yres=2480 -device virtio-tablet-device \
 		-drive if=none,id=disk,format=raw,file=test/disk.img,snapshot=on -device virtio-blk-device,drive=disk \
 		-global virtio-mmio.force-legacy=false \
