@@ -1,0 +1,11 @@
+[Unit]
+Description=Virtual tablet mode switch
+Before=display-manager.service
+
+[Service]
+ExecStart=/usr/lib/air4c/air4c-tablet-mode
+DynamicUser=yes
+SupplementaryGroups=input
+
+[Install]
+WantedBy=graphical.target

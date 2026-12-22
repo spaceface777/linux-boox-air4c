@@ -1,0 +1,19 @@
+# Optional: keeps GNOME in touch mode when ydotool is installed
+pkgname=air4c-tablet-mode
+pkgver=1
+pkgrel=1
+pkgdesc='Virtual tablet mode switch, for ydotool on the BOOX Note Air 4C'
+arch=(aarch64)
+license=(GPL-2.0-or-later)
+depends=(glibc)
+source=(air4c-tablet-mode.c air4c-tablet-mode.service)
+sha256sums=(SKIP SKIP)
+
+build() {
+	make CFLAGS="$CFLAGS $CPPFLAGS -Wall" air4c-tablet-mode
+}
+
+package() {
+	install -Dm755 air4c-tablet-mode -t "$pkgdir/usr/lib/air4c"
+	install -Dm644 air4c-tablet-mode.service -t "$pkgdir/usr/lib/systemd/system"
+}
