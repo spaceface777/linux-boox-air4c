@@ -1,0 +1,153 @@
+Use the private accelerometer of iio-sensor-proxy-air4c, and keep the chosen
+rotation when the cover closes
+
+--- a/features/screenRotateUtils/floatingScreenRotateButtonFeature.js
++++ b/features/screenRotateUtils/floatingScreenRotateButtonFeature.js
+@@ -1,6 +1,7 @@
+ import Gio from 'gi://Gio';
+ import ExtensionFeature from '../../core/extensionFeature.js';
+-import { DisplayConfigState, setMonitorTransform } from '../../utils/monitorDBusUtils.js';
++import { DisplayConfigState, Methods, setMonitorTransform } from '../../utils/monitorDBusUtils.js';
++import GLib from 'gi://GLib';
+ import { Button } from '../../utils/ui/widgets.js';
+ import { clamp } from '../../utils/utils.js';
+ import St from 'gi://St';
+@@ -12,6 +13,74 @@
+ import { SensorProxy } from './sensorProxy.js';
+ import { debounce } from '../../utils/debounce.js';
+ 
++// The screen is mounted a quarter turn from portrait (see "rotation" in
++// air4c.dts), and the sensor does not know that.
++const PANEL_OFFSET = 1;
++
++// Opening the cover brings back the stored rotation. Only store portrait and
++// the landscape with the fingerprint reader at the top right. The others last
++// until the cover closes.
++const KEPT_TRANSFORMS = new Set([0, 1]);
++const STORED_ROTATIONS = {normal: 0, left: 1, upside_down: 2, right: 3};
++const CONFIRM_WINDOW_S = 5;
++
++function storedTransform() {
++    try {
++        const path = GLib.build_filenamev([GLib.get_user_config_dir(), 'monitors.xml']);
++        const [ok, bytes] = GLib.file_get_contents(path);
++        if (!ok)
++            return 0;
++        const m = /<rotation>([a-z_]+)<\/rotation>/.exec(new TextDecoder().decode(bytes));
++        return m ? (STORED_ROTATIONS[m[1]] ?? 0) : 0;
++    } catch (e) {
++        return 0; // no stored configuration: Mutter's default is portrait
++    }
++}
++
++// A persistent ApplyMonitorsConfig makes the Shell open its "Keep these
++// display settings?" dialog (reverting after 20 s). Our handler runs after the
++// Shell's, in the same emission, so the dialog is confirmed and closed before
++// it is ever painted. `then` runs after the confirmation (or the window).
++function applyPersistentTransform(transform, then = null) {
++    const wm = global.window_manager;
++    let timeoutId = 0;
++    const done = () => {
++        if (then)
++            GLib.idle_add(GLib.PRIORITY_DEFAULT, () => { then(); return GLib.SOURCE_REMOVE; });
++    };
++    const signalId = wm.connect('confirm-display-change', () => {
++        wm.disconnect(signalId);
++        if (timeoutId)
++            GLib.source_remove(timeoutId);
++        timeoutId = 0;
++        const dialog = Main.layoutManager.modalDialogGroup.get_children()
++            .findLast(a => typeof a._onSuccess === 'function' && typeof a._formatCountDown === 'function');
++        if (dialog)
++            dialog._onSuccess();
++        else
++            wm.complete_display_change(true);
++        done();
++    });
++    timeoutId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, CONFIRM_WINDOW_S, () => {
++        timeoutId = 0;
++        wm.disconnect(signalId);
++        done();
++        return GLib.SOURCE_REMOVE;
++    });
++    setMonitorTransform(transform, undefined, Methods.persistent);
++}
++
++function applyRotation(transform) {
++    if (KEPT_TRANSFORMS.has(transform)) {
++        applyPersistentTransform(transform);
++    } else if (storedTransform() !== 0) {
++        // Store portrait first, then show the requested rotation for now.
++        applyPersistentTransform(0, () => setMonitorTransform(transform, undefined, Methods.temporary));
++    } else {
++        setMonitorTransform(transform, undefined, Methods.temporary);
++    }
++}
++
+ class FloatingScreenRotateButtonFeature extends ExtensionFeature {
+     touchscreenSettings = new Gio.Settings({
+         schema_id: 'org.gnome.settings-daemon.peripherals.touchscreen',
+@@ -59,7 +128,7 @@
+     async maybeClaimAccelerometer() {
+         if (!this.sensorProxy)
+             return;
+-        if (!this.sensorProxy.HasAccelerometer) {
++        if (!(this.sensorProxy.Air4CHasAccelerometer ?? this.sensorProxy.HasAccelerometer)) {
+             logger.info("[SensorProxy] No accelerometer available.");
+             return;
+         }
+@@ -92,12 +161,15 @@
+         return this.touchscreenSettings.get_boolean('orientation-lock');
+     }
+     async onAccelerometerOrientationChanged(orientation) {
+-        const targetTransform = {
++        const sensorTransform = {
+             'normal': 0,
+             'left-up': 1,
+             'bottom-up': 2,
+             'right-up': 3,
+         }[orientation];
++        if (sensorTransform === undefined)
++            return;
++        const targetTransform = (sensorTransform - PANEL_OFFSET + 4) % 4;
+         // If there's a floating button currently visible, that matches our `targetTransform`,
+         // there's nothing to do:
+         if (this.floatingButton !== null
+@@ -133,7 +205,7 @@
+         const transform = state.getLogicalMonitorFor(monitorConnector).transform;
+         return { geometry, transform };
+     }
+-    applyOrientation = debounce(setMonitorTransform, 100);
++    applyOrientation = debounce(applyRotation, 100);
+     destroy() {
+         this.floatingButton?.destroy({ animate: false });
+         // Only release the accelerometer if the orientation lock is enabled, since otherwise, the Shell
+--- a/features/screenRotateUtils/sensorProxy.js
++++ b/features/screenRotateUtils/sensorProxy.js
+@@ -20,6 +20,7 @@
+   -->
+   <interface name="net.hadess.SensorProxy">
+     <property name="HasAccelerometer" type="b" access="read"/>
++    <property name="Air4CHasAccelerometer" type="b" access="read"/>
+     <property name="AccelerometerOrientation" type="s" access="read"/>
+     <property name='AccelerometerTilt' type='s' access='read'/>
+ 
+--- a/utils/monitorDBusUtils.js
++++ b/utils/monitorDBusUtils.js
+@@ -6,14 +6,14 @@
+     temporary: 1,
+     persistent: 2,
+ });
+-function setMonitorTransform(transform, targetMonitor) {
++function setMonitorTransform(transform, targetMonitor, method = Methods.temporary) {
+     DisplayConfigState.getCurrent()
+         .then((state) => {
+         targetMonitor ??= state.builtinMonitor ?? state.monitors[0];
+         const logicalMonitor = state.getLogicalMonitorFor(targetMonitor.connector);
+         if (logicalMonitor) {
+             logicalMonitor.transform = transform;
+-            callDbusMethod('ApplyMonitorsConfig', null, state.packToApply(Methods.temporary));
++            callDbusMethod('ApplyMonitorsConfig', null, state.packToApply(method));
+         }
+     });
+ }

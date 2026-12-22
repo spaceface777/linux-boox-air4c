@@ -1,0 +1,94 @@
+/*
+ * Kaleido Paper — GTK 3 user stylesheet.
+ * White surfaces, black text, red selection, no transitions/shadows.
+ */
+
+@define-color theme_bg_color #ffffff;
+@define-color theme_fg_color #000000;
+@define-color theme_base_color #ffffff;
+@define-color theme_text_color #000000;
+@define-color theme_selected_bg_color #ff0000;
+@define-color theme_selected_fg_color #ffffff;
+
+@define-color theme_unfocused_bg_color #ffffff;
+@define-color theme_unfocused_fg_color #000000;
+@define-color theme_unfocused_base_color #ffffff;
+@define-color theme_unfocused_text_color #000000;
+@define-color theme_unfocused_selected_bg_color #ff0000;
+@define-color theme_unfocused_selected_fg_color #ffffff;
+
+@define-color insensitive_bg_color #ffffff;
+@define-color insensitive_fg_color #000000;
+@define-color insensitive_base_color #ffffff;
+@define-color unfocused_insensitive_color #000000;
+
+@define-color borders #000000;
+@define-color unfocused_borders #000000;
+
+window,
+dialog,
+.background,
+.view,
+headerbar,
+.titlebar,
+toolbar,
+.toolbar,
+.sidebar,
+notebook,
+treeview.view,
+textview.view {
+  background-color: #ffffff;
+  color: #000000;
+}
+
+* {
+  transition: none;
+  animation: none;
+  box-shadow: none;
+  text-shadow: none;
+}
+
+.dim-label,
+.dimmed {
+  color: #000000;
+  opacity: 1;
+}
+
+:disabled {
+  opacity: 1;
+}
+
+button:hover,
+.view row:hover,
+treeview.view:hover {
+  background-color: #ffffff;
+  color: #000000;
+}
+
+.view row:selected,
+treeview.view:selected,
+.view:selected {
+  background-color: #ff0000;
+  color: #ffffff;
+}
+
+/* A solid outline instead of a shadow, which E Ink shows as grey bands */
+
+.window-frame,
+.window-frame:backdrop {
+    box-shadow: 0 0 0 2px #000000;
+    margin: 2px;
+}
+
+.window-frame.maximized,
+.window-frame.fullscreen,
+.window-frame.tiled {
+    box-shadow: none;
+    margin: 0;
+}
+
+/* No gradients */
+* {
+    background-image: none;
+    -gtk-icon-shadow: none;
+}

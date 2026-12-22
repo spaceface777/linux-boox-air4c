@@ -1,0 +1,129 @@
+/*
+ * Kaleido Paper — GTK 4.16+ / modern libadwaita
+ * White canvas, black foreground, hard-edged semantic accents.
+ * This is a user stylesheet, not a complete GTK theme.
+ */
+
+:root {
+  /* Main surfaces */
+  --window-bg-color: #ffffff;
+  --window-fg-color: #000000;
+  --view-bg-color: #ffffff;
+  --view-fg-color: #000000;
+
+  /* Header bars */
+  --headerbar-bg-color: #ffffff;
+  --headerbar-fg-color: #000000;
+  --headerbar-backdrop-color: #ffffff;
+  --headerbar-border-color: #000000;
+  --headerbar-shade-color: transparent;
+  --headerbar-darker-shade-color: transparent;
+
+  /* Sidebars */
+  --sidebar-bg-color: #ffffff;
+  --sidebar-fg-color: #000000;
+  --sidebar-backdrop-color: #ffffff;
+  --sidebar-border-color: #000000;
+  --sidebar-shade-color: transparent;
+
+  --secondary-sidebar-bg-color: #ffffff;
+  --secondary-sidebar-fg-color: #000000;
+  --secondary-sidebar-backdrop-color: #ffffff;
+  --secondary-sidebar-border-color: #000000;
+  --secondary-sidebar-shade-color: transparent;
+
+  /* Cards, dialogs, popovers */
+  --card-bg-color: #ffffff;
+  --card-fg-color: #000000;
+  --card-shade-color: transparent;
+
+  --dialog-bg-color: #ffffff;
+  --dialog-fg-color: #000000;
+
+  --popover-bg-color: #ffffff;
+  --popover-fg-color: #000000;
+  --popover-shade-color: transparent;
+
+  /* Overview and tab thumbnails */
+  --overview-bg-color: #ffffff;
+  --overview-fg-color: #000000;
+  --thumbnail-bg-color: #ffffff;
+  --thumbnail-fg-color: #000000;
+  --active-toggle-bg-color: #ffffff;
+  --active-toggle-fg-color: #000000;
+
+  /* Accent and semantic states */
+  --accent-bg-color: #ff0000;
+  --accent-fg-color: #ffffff;
+  --accent-color: #ff0000;
+
+  --error-bg-color: #ff0000;
+  --error-fg-color: #ffffff;
+  --error-color: #ff0000;
+
+  --success-bg-color: #00ff00;
+  --success-fg-color: #000000;
+  --success-color: #008000;
+
+  --warning-bg-color: #ffff00;
+  --warning-fg-color: #000000;
+  --warning-color: #000000;
+
+  /* Suppress translucent shading and shadow treatments */
+  --shade-color: transparent;
+  --scrollbar-outline-color: #ffffff;
+}
+
+/* Avoid animated transitions, fades and soft shadow edges. */
+* {
+  transition: none;
+  animation: none;
+  box-shadow: none;
+  text-shadow: none;
+}
+
+/* Keep secondary and disabled text legible without opacity-based dimming. */
+.dim-label,
+.dimmed {
+  color: #000000;
+  opacity: 1;
+}
+
+:disabled {
+  opacity: 1;
+}
+
+/* Hover should not repaint rows/buttons with another gray surface. */
+button:hover,
+.navigation-sidebar row:hover,
+listview row:hover {
+  background-color: #ffffff;
+  color: #000000;
+}
+
+/* Keep selection obvious without introducing an intermediate gray. */
+row:selected,
+listview row:selected,
+.navigation-sidebar row:selected {
+  background-color: #ff0000;
+  color: #ffffff;
+}
+
+/* A solid outline instead of a shadow, which E Ink shows as grey bands */
+
+window.background.csd,
+window.background.csd:backdrop {
+    box-shadow: 0 0 0 2px #000000;
+}
+
+window.background.csd.maximized,
+window.background.csd.fullscreen,
+window.background.csd.tiled {
+    box-shadow: none;
+}
+
+/* No gradients */
+* {
+    background-image: none;
+    -gtk-icon-shadow: none;
+}

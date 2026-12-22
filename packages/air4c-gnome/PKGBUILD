@@ -1,0 +1,51 @@
+# GNOME for the tablet: our extension, the keyboard and gesture extensions,
+# the Kaleido Paper theme, and default settings
+pkgname=air4c-gnome
+pkgver=1
+pkgrel=1
+pkgdesc='GNOME settings and extensions for the BOOX Note Air 4C'
+arch=(any)
+license=(GPL-2.0-or-later GPL-3.0-or-later Apache-2.0)
+depends=(gnome-shell ibus-typing-booster)
+_touchup=1.7.2
+_tabula=1.5.3
+source=(https://github.com/mityax/gnome-extension-touchup/releases/download/v$_touchup/touchupmityax.v$_touchup.shell-extension.zip
+	tabula-osk-$_tabula.zip::https://github.com/BeShO-ShO/tabula-osk/releases/download/v$_tabula/tabula-osk%40besho-sho.shell-extension.zip
+	touchup.patch
+	kaleido-paper-gtk3.css
+	kaleido-paper-gtk4.css
+	org.gnome.shell.extensions.air4c.gschema.xml
+	90-air4c.gschema.override)
+noextract=(touchupmityax.v$_touchup.shell-extension.zip tabula-osk-$_tabula.zip)
+sha256sums=(ba921b561ea439fbc6981958a1321db1c3c21edf84cabe3702ad48db7d80db51
+	71adf85f2077d9cc0ec99869cf6f6043f7d3bd9904724adc15dcd3eef74cba3a
+	SKIP SKIP SKIP SKIP SKIP)
+
+prepare() {
+	mkdir -p touchup@mityax tabula-osk@besho-sho
+	bsdtar -xf ${noextract[0]} -C touchup@mityax
+	bsdtar -xf ${noextract[1]} -C tabula-osk@besho-sho
+	patch -d touchup@mityax -p1 < touchup.patch
+}
+
+package() {
+	local extensions="$pkgdir/usr/share/gnome-shell/extensions"
+	local schemas="$pkgdir/usr/share/glib-2.0/schemas"
+	install -d "$extensions" "$schemas"
+	cp -r --no-preserve=mode touchup@mityax tabula-osk@besho-sho "$extensions"
+	install -Dm644 "$startdir"/extension/* -t "$extensions/air4c@air4c.local"
+
+	# System extensions keep their settings here, where we can set defaults.
+	mv "$extensions"/*/schemas/*.xml "$schemas"
+	rm -r "$extensions"/*/schemas
+	install -m644 *.gschema.{xml,override} "$schemas"
+
+	# GTK only reads this from the home folder, so give it to new users.
+	local v
+	for v in 3 4; do
+		install -Dm644 kaleido-paper-gtk$v.css -t "$pkgdir/usr/share/air4c"
+		install -d "$pkgdir/etc/skel/.config/gtk-$v.0"
+		echo "@import url(\"file:///usr/share/air4c/kaleido-paper-gtk$v.css\");" \
+			> "$pkgdir/etc/skel/.config/gtk-$v.0/gtk.css"
+	done
+}

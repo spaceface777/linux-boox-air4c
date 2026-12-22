@@ -1,0 +1,22 @@
+[org.gnome.shell]
+enabled-extensions=['air4c@air4c.local', 'touchup@mityax', 'tabula-osk@besho-sho']
+favorite-apps=['org.gnome.Nautilus.desktop', 'com.github.flxzt.rnote.desktop', 'org.gnome.Papers.desktop', 'org.gnome.Software.desktop', 'org.gnome.Settings.desktop']
+
+# E Ink: no animations, no grey
+[org.gnome.desktop.interface]
+enable-animations=false
+color-scheme='prefer-light'
+
+[org.gnome.desktop.a11y.interface]
+high-contrast=true
+
+# TouchUp has a rotate button instead
+[org.gnome.settings-daemon.peripherals.touchscreen]
+orientation-lock=true
+
+[org.gnome.shell.extensions.tabula-osk]
+use-typing-booster=true
+
+# Needs SSSD. Without it, the lock screen fails and never offers the fingerprint.
+[org.gnome.login-screen]
+enable-switchable-authentication=false
