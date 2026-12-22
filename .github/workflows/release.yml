@@ -1,5 +1,6 @@
-# Builds and tests everything, then publishes a release. The newest release is
-# also the pacman repository that installed tablets get their updates from.
+# Builds everything and publishes it as a pre-release. If the slow tests pass too,
+# that becomes the latest release, which is also the pacman repository that
+# installed tablets get their updates from.
 name: Release
 on:
   push:
@@ -10,14 +11,15 @@ concurrency: release
 
 jobs:
   release:
-    runs-on: ubuntu-24.04-arm # 26.04 has no /dev/kvm
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 240
     permissions:
       contents: write # publish the release
       id-token: write # sign it as this workflow
       attestations: write
     env:
-      run: docker run --rm --privileged -v /dev:/dev -v ${{ github.workspace }}:/repo air4c
+      run: docker run --rm --privileged -e ACCEL -e TIMEOUT -v /dev:/dev -v ${{ github.workspace }}:/repo air4c
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/cache@v6
@@ -44,15 +46,6 @@ jobs:
           # GNOME reads and writes pictures in a sandbox, which Ubuntu forbids.
           sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
           for mode in user gdm initial-setup; do $run test/gnome.sh build/packages $mode; done
-      - name: Test the boot kernel
-        run: |
-          $run test/run.sh unpack
-          $run test/run.sh run
-      - name: Test the root file system
-        run: |
-          $run test/rootfs.sh disk
-          $run test/rootfs.sh run
-
       - name: Sign the packages
         run: |
           mkdir release
@@ -67,6 +60,23 @@ jobs:
         with:
           subject-path: release/*
       - name: Publish
-        run: gh release create "$(date +%F)-$GITHUB_RUN_NUMBER" --target "$GITHUB_SHA" --generate-notes release/*
+        run: |
+          tag=$(date +%F)-$GITHUB_RUN_NUMBER
+          gh release create "$tag" --prerelease --target "$GITHUB_SHA" --generate-notes release/*
+          echo "tag=$tag" >> "$GITHUB_ENV"
+
+      # GitHub's Arm computers have no KVM, so this takes long.
+      - name: Test the boot kernel and the root file system
+        run: |
+          $run test/run.sh unpack
+          $run test/run.sh run
+          $run test/rootfs.sh disk
+          $run test/rootfs.sh run
         env:
-          GH_TOKEN: ${{ github.token }}
+          ACCEL: -accel tcg -cpu cortex-a76
+          TIMEOUT: 3600
+      - name: Make it the latest release
+        run: gh release edit "$tag" --prerelease=false --latest
+      - name: Mark it as broken
+        if: (failure() || cancelled()) && env.tag
+        run: gh release edit "$tag" --title "$tag (broken)"
