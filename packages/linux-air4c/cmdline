@@ -1,1 +1,1 @@
-root=PARTLABEL=rawdump rootfstype=btrfs rootflags=subvol=@,compress=zstd:1 rootwait rw panic=5
+root=PARTLABEL=rawdump rootfstype=btrfs rootflags=subvol=@,compress=zstd:4 rootwait rw panic=5
