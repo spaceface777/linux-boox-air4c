@@ -1,12 +1,12 @@
 # Gives the sensor processor its configuration
 pkgname=hexagonrpc
 pkgver=0.5.0
-pkgrel=1
+pkgrel=2
 pkgdesc='File server for Qualcomm Hexagon processors'
 arch=(aarch64)
 url=https://github.com/linux-msm/hexagonrpc
 license=(GPL-3.0-or-later)
-depends=(glibc)
+depends=(glibc json-c)
 makedepends=(meson)
 # https://github.com/linux-msm/hexagonrpc/pull/31: lets the sensors write
 _commit=a23886a1e4b5b62de30b20cf78740af99e360c67
@@ -33,6 +33,8 @@ check() {
 
 package() {
 	meson install -C build --destdir "$pkgdir"
+	# For air4c-firmware
+	install -Dm755 build/tools/sscregistrygen -t "$pkgdir/usr/bin"
 	rm "$pkgdir"/usr/lib/systemd/system/*
 	install -Dm644 hexagonrpcd-adsp-sensorspd.service -t "$pkgdir/usr/lib/systemd/system"
 	install -Dm644 hexagonrpc.sysusers "$pkgdir/usr/lib/sysusers.d/hexagonrpc.conf"

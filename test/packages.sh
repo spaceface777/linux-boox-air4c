@@ -2,6 +2,7 @@
 # packages.sh DIR: checks the packages in DIR. It installs them, so run it in
 # the container from ../Dockerfile.
 set -uo pipefail
+export LC_ALL=C
 cd "$1"
 failed=0
 
@@ -52,6 +53,12 @@ for part in boot/{Image,air4c.dtb,cmdline} \
 	check "kernel: has ${part##*/}" grep -qx "$part" <<< "$kernel"
 done
 check "kernel: no links to the build folder" none < <(grep -E '/(build|source)$' <<< "$kernel")
+
+registry=usr/share/qcom/sm6350/Onyx/Air4C/sensors/registry
+bsdtar -xf air4c-firmware-[0-9]*.pkg.tar.* -C /tmp $registry
+check "sensors: registry is complete" is "$(cat /tmp/$registry/* | jq -s length)" 93
+check "sensors: registry matches the tested one" is \
+	"$(for f in /tmp/$registry/*; do jq -cS . "$f"; done | sha256sum | cut -d' ' -f1)" 9e34dab8a33fb61c2338eaebfca1bc187ffaa753813f3141f70bf8cdfe8bf459
 
 # The modem must only ever get copies of its partitions.
 service=$(bsdtar -xOf rmtfs-[0-9]*.pkg.tar.* usr/lib/systemd/system/rmtfs.service)

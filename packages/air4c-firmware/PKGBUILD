@@ -1,12 +1,12 @@
 # The firmware the tablet needs, taken from BOOX's own update
 pkgname=air4c-firmware
 pkgver=20260428
-pkgrel=1
+pkgrel=2
 pkgdesc='Firmware for the BOOX Note Air 4C'
 arch=(aarch64)
 url=https://www.boox.com
 license=(LicenseRef-Proprietary)
-makedepends=(e2fsprogs mtools openssl python)
+makedepends=(e2fsprogs hexagonrpc jq mtools openssl python)
 options=(!debug !strip)
 _keys=8f092ad8908146360dec0a4385c29b98174acf5d
 _dumper=2.1.0
@@ -34,6 +34,17 @@ build() {
 	# BOOX forgot the last part of the fingerprint app, but the whole app has it.
 	tail -c 62934 vendor/firmware/mafp.mbn > vendor/firmware/mafp.b07
 
+	# The sensors read their settings from a registry, made from the config files.
+	# The generator wants each sensor in one file, so merge two that are split.
+	mkdir -p config registry
+	cp vendor/sensors/config/{bitra,sns}_*.json config
+	local sensor
+	for sensor in amd tilt; do
+		jq -s '.[0] * .[1]' vendor/sensors/config/sns_${sensor}{,_sw_enabled}.json > config/sns_$sensor.json
+		rm config/sns_${sensor}_sw_enabled.json
+	done
+	sscregistrygen -p MTP -s 434 config registry
+
 	python wifi-board.py modem/bdwlan.bin > board-2.bin
 	# This Wi-Fi firmware can also protect management frames (WPA3).
 	cp firmware-5.bin wifi-features.bin
@@ -48,11 +59,11 @@ package() {
 	install -Dm644 board-2.bin -t "$fw/ath10k/WCN3990/hw1.0/air4c"
 	install -Dm644 wifi-features.bin "$fw/ath10k/WCN3990/hw1.0/air4c/firmware-5.bin"
 
-	# The sensor processor reads its settings here, and fills in the registry.
 	local sensors="$pkgdir/usr/share/qcom/sm6350/Onyx/Air4C"
 	install -Dm644 -t "$sensors/sensors/config" vendor/sensors/config/{bitra,sns}_*.json
 	install -Dm644 vendor/sensors/sns_reg_config "$sensors/sensors/sns_reg.conf"
-	install -d "$sensors"/{sensors/registry,socinfo}
+	install -Dm644 -t "$sensors/sensors/registry" registry/*
+	install -d "$sensors/socinfo"
 	cd "$sensors/socinfo"
 	echo MTP > hw_platform
 	echo 0 > pcb_version
