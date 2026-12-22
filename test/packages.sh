@@ -59,6 +59,9 @@ check "rmtfs: uses the copies" grep -qx 'ExecStart=/usr/bin/rmtfs -s -o /var/lib
 
 check "packages: install" pacman -U --noconfirm --ask 4 "${files[@]}"
 check "GNOME defaults: no mistakes" glib-compile-schemas --strict --dry-run /usr/share/glib-2.0/schemas
+for font in "Atkinson Hyperlegible" "JetBrains Mono"; do
+	check "GNOME defaults: has $font" grep -q "$font" <(fc-match "$font")
+done
 check "udev rules: no mistakes" udevadm verify /usr/lib/udev/rules.d/*{air4c,hexagonrpc,rmtfs}*.rules
 check "services: no mistakes" systemd-analyze verify --man=no \
 	/usr/lib/systemd/system/{air4c-started,rmtfs,tqftpserv,hexagonrpcd-adsp-sensorspd,iio-sensor-proxy,fprintd}.service

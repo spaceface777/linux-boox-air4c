@@ -1,20 +1,48 @@
 [org.gnome.shell]
 enabled-extensions=['air4c@air4c.local', 'touchup@mityax', 'tabula-osk@besho-sho']
-favorite-apps=['org.gnome.Nautilus.desktop', 'com.github.flxzt.rnote.desktop', 'org.gnome.Papers.desktop', 'org.gnome.Software.desktop', 'org.gnome.Settings.desktop']
+favorite-apps=['org.gnome.Nautilus.desktop', 'firefox.desktop', 'com.github.flxzt.rnote.desktop', 'org.gnome.Papers.desktop', 'org.gnome.Software.desktop', 'org.gnome.Settings.desktop']
 
-# E Ink: no animations, no grey
+# E Ink: nothing moves, and no grey
 [org.gnome.desktop.interface]
 enable-animations=false
+cursor-blink=false
 color-scheme='prefer-light'
+font-name='Atkinson Hyperlegible 12'
+document-font-name='Atkinson Hyperlegible 12'
+monospace-font-name='JetBrains Mono Medium 11'
+text-scaling-factor=1.2
+show-battery-percentage=true
 
 [org.gnome.desktop.a11y.interface]
 high-contrast=true
+reduced-motion='reduce'
 
 # TouchUp has a rotate button instead
 [org.gnome.settings-daemon.peripherals.touchscreen]
 orientation-lock=true
 
+# Tabula is the keyboard, so TouchUp leaves GNOME's own alone
+[org.gnome.shell.extensions.touchup]
+navigation-bar-enabled=false
+navigation-bar-gestures-reserve-space=false
+overview-background-gestures-enabled=false
+dash-to-dock-integration-enabled=false
+osk-gestures-extend-keys-enabled=false
+osk-gestures-swipe-to-close-enabled=false
+osk-key-popups-enabled=false
+osk-quick-paste-action-enabled=false
+osk-space-bar-ime-switching-enabled=false
+
 [org.gnome.shell.extensions.tabula-osk]
+theme='material'
+layout-variant='us'
+layout-cycle=['us']
+dock-full-strip=true
+height-percent=33
+height-percent-portrait=36
+font-scale=110
+space-slider-sensitivity=30
+swipe-typing=true
 use-typing-booster=true
 
 # Needs SSSD. Without it, the lock screen fails and never offers the fingerprint.

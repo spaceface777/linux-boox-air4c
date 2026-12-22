@@ -27,7 +27,7 @@ function uniform(key) {
     return `air4c_${key.replace('-', '_')}`;
 }
 
-// Optional: more contrast and colour, to make up for the pale colour filter
+// More contrast and colour, to make up for the pale colour filter
 export class Colours {
     constructor(_display, settings) {
         this._settings = settings;

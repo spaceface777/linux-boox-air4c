@@ -2,11 +2,11 @@
 # the Kaleido Paper theme, and default settings
 pkgname=air4c-gnome
 pkgver=1
-pkgrel=1
+pkgrel=2
 pkgdesc='GNOME settings and extensions for the BOOX Note Air 4C'
 arch=(any)
 license=(GPL-2.0-or-later GPL-3.0-or-later Apache-2.0)
-depends=(gnome-shell ibus-typing-booster)
+depends=(gnome-shell ibus-typing-booster ttf-atkinson-hyperlegible ttf-jetbrains-mono)
 _touchup=1.7.2
 _tabula=1.5.3
 source=(https://github.com/mityax/gnome-extension-touchup/releases/download/v$_touchup/touchupmityax.v$_touchup.shell-extension.zip

@@ -88,6 +88,7 @@ if [ "$MODE" = user ]; then
 	sleep 3
 	is "locks" "$(js Main.sessionMode.currentMode)" unlock-dialog
 	is "extensions while locked" "$(running)" "$extensions"
+	is "plain colours while locked" "$(js "Main.uiGroup.get_effects().length")" 0
 	is "lock screen blur" "$(js "[...Main.screenShield._dialog._backgroundGroup].map(w => w.get_effect('blur').radius).join()")" 8
 	js "Main.screenShield._dialog._ensureAuthPrompt()" > /dev/null
 	sleep 1
@@ -97,8 +98,6 @@ if [ "$MODE" = user ]; then
 	sleep 2
 	is "unlocks" "$(js Main.sessionMode.currentMode)" user
 
-	gsettings set org.gnome.shell.extensions.air4c enhance-colours true
-	sleep 1
 	is "enhances colours" "$(js "Main.uiGroup.get_effects().length")" 1
 	js "Main.extensionManager.disableExtension('air4c@air4c.local')" > /dev/null
 	sleep 1

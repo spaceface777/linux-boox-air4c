@@ -26,7 +26,8 @@ RUN sed -i 's/^\(CheckSpace\|DownloadUser\)/#\1/' /etc/pacman.conf && \
 	pacman-key --add /root/arch.key && \
 	pacman-key --lsign-key 9B2C213B21883BB65CE2FB900CF25682E6BA0751 && \
 	pacman -Syu --noconfirm --needed base-devel \
-		fprintd gdm gnome-initial-setup ibus-typing-booster libssc libwacom python-dbusmock zram-generator && \
+		fprintd gdm gnome-initial-setup ibus-typing-booster libssc libwacom python-dbusmock \
+		ttf-atkinson-hyperlegible ttf-jetbrains-mono zram-generator && \
 	pacman -Scc --noconfirm
 RUN echo 'OPTIONS+=(!debug)' >> /etc/makepkg.conf && \
 	useradd -m builder && \
