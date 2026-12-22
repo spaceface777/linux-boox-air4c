@@ -1,0 +1,69 @@
+#!/bin/bash
+# rootfs.sh disk: in the container from ../Dockerfile, with --privileged: puts
+#   build/rootfs.img on a disk like the tablet's, with a test inside.
+# rootfs.sh run: on Linux or macOS with qemu-system-aarch64: starts it, shows the
+#   result, and saves a picture of the screen in build/test.
+set -euo pipefail
+cd "$(dirname "$0")/../build"
+mkdir -p test
+
+case $1 in
+disk)
+	disk=/tmp/disk.img
+	truncate -s 10G $disk
+	sfdisk -q $disk <<-EOF
+		label: gpt
+		size=2M, name=modemst1
+		size=2M, name=modemst2
+		size=2M, name=fsg
+		name=rawdump
+	EOF
+	start=$(sfdisk -J $disk | jq '.partitiontable.partitions[3].start * 512')
+	dd if=rootfs.img of=$disk bs=4M seek="$start" oflag=seek_bytes conv=notrunc,sparse status=none
+	mount -o loop,offset="$start",subvol=@ $disk /mnt
+	btrfs filesystem df -b /mnt | sed -n 's/^Data.*total=\(.*\), used=\(.*\)/\1 \2/p' | {
+		read -r total used
+		echo "info  image: $(($(stat -c %s rootfs.img) >> 20)) MiB, files fill $((used * 100 / total))% of their space"
+		[ $((used * 100 / total)) -ge 98 ] || { echo "FAIL  image: badly packed"; exit 1; }
+	}
+	cp /mnt/boot/{Image,cmdline} test/
+	echo 1 > /mnt/boot/tries
+	install -m755 ../test/rootfs-inside.sh /mnt/usr/local/bin/air4c-test
+	cat > /mnt/etc/systemd/system/air4c-test.service <<-EOF
+		[Unit]
+		After=graphical.target air4c-started.service pacman-keyring.service
+		[Service]
+		Type=oneshot
+		ExecStart=/usr/local/bin/air4c-test
+		StandardOutput=file:/dev/ttyAMA0
+		StandardError=inherit
+	EOF
+	ln -s ../air4c-test.service /mnt/etc/systemd/system/graphical.target.wants/
+	# The login prompt would cut off the test's messages.
+	ln -s /dev/null /mnt/etc/systemd/system/serial-getty@ttyAMA0.service
+	umount /mnt
+	cp --sparse=always $disk test/disk.img
+	;;
+run)
+	rm -f test/screen.png
+	timeout=${TIMEOUT:-120}
+	{
+		# Wait for the test to finish, then take the picture and stop.
+		for _ in $(seq "$timeout"); do
+			! grep -q '^done' test/rootfs.log 2> /dev/null || break
+			sleep 1
+		done
+		echo "screendump test/screen.png -f png"
+		sleep 2
+		echo quit
+	} | qemu-system-aarch64 -machine virt,gic-version=3 -accel kvm -accel hvf -accel tcg \
+		-cpu max -smp 4 -m 3G -nodefaults -display none -monitor stdio -serial file:test/rootfs.log \
+		-device virtio-gpu-device,xres=1860,yres=2480 -device virtio-tablet-device \
+		-drive if=none,id=disk,format=raw,file=test/disk.img,snapshot=on -device virtio-blk-device,drive=disk \
+		-global virtio-mmio.force-legacy=false \
+		-kernel test/Image -append "$(cat test/cmdline) console=ttyAMA0" > /dev/null
+	log=$(tr -d '\r' < test/rootfs.log | grep -aE '^(ok|FAIL|info|done|      [^ ])')
+	echo "$log"
+	grep -q '^done' <<< "$log" && ! grep -q '^FAIL' <<< "$log"
+	;;
+esac
