@@ -1,0 +1,34 @@
+# Arch Linux for the tablet's processor, to build and test the packages:
+#   docker build -t air4c .
+#   mkdir -p build/packages build/sources
+#   docker run --rm -v "$PWD:/repo" air4c packages/build.sh
+#   docker run --rm -v "$PWD:/repo" air4c test/packages.sh build/packages
+#   docker run --rm -v "$PWD:/repo" --privileged air4c test/gnome.sh build/packages user
+
+FROM alpine AS bootstrap
+ARG URL=https://arch-linux-repo.drzee.net/arch
+ADD --checksum=sha256:638edb9a90a1a01aa3ba260cb719a27f809ec733be98b5311629116b18d929cb \
+	$URL/extra/os/aarch64/public.key /arch.key
+ADD $URL/tarballs/os/aarch64/archlinux-bootstrap-latest-aarch64.tar.zst /arch.tar.zst
+ADD $URL/tarballs/os/aarch64/archlinux-bootstrap-latest-aarch64.tar.zst.sig /arch.sig
+RUN apk add --no-cache gnupg tar zstd && \
+	gpg --dearmor < /arch.key > /arch.gpg && \
+	gpgv --keyring /arch.gpg /arch.sig /arch.tar.zst && \
+	tar -C /mnt --zstd --numeric-owner -xpf /arch.tar.zst && \
+	cp /arch.key /mnt/root.aarch64/root/
+
+FROM scratch
+COPY --from=bootstrap /mnt/root.aarch64/ /
+# pacman's own checks for free space and its download sandbox fail in Docker.
+RUN sed -i 's/^\(CheckSpace\|DownloadUser\)/#\1/' /etc/pacman.conf && \
+	pacman-key --init && \
+	pacman-key --populate && \
+	pacman-key --add /root/arch.key && \
+	pacman-key --lsign-key 9B2C213B21883BB65CE2FB900CF25682E6BA0751 && \
+	pacman -Syu --noconfirm --needed base-devel \
+		fprintd gdm gnome-initial-setup ibus-typing-booster libssc libwacom python-dbusmock zram-generator && \
+	pacman -Scc --noconfirm
+RUN echo 'OPTIONS+=(!debug)' >> /etc/makepkg.conf && \
+	useradd -m builder && \
+	echo 'builder ALL=(ALL) NOPASSWD: ALL' | install -m440 /dev/stdin /etc/sudoers.d/builder
+WORKDIR /repo

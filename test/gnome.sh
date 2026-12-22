@@ -1,8 +1,7 @@
 #!/bin/bash
 # gnome.sh DIR MODE: starts the real GNOME Shell with the air4c-gnome package
 # from DIR, without a screen. MODE is user, gdm (the login screen) or
-# initial-setup. Run it as root in a throwaway Arch container (--privileged)
-# with gnome-shell, gdm, ibus-typing-booster and python-dbusmock.
+# initial-setup. Run it in the container from ../Dockerfile, with --privileged.
 set -uo pipefail
 export LANG=C.UTF-8 MODE=$2
 

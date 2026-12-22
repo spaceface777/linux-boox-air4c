@@ -1,6 +1,6 @@
 #!/bin/bash
-# packages.sh DIR: checks the packages in DIR. It installs them, so run it as
-# root in a throwaway Arch container.
+# packages.sh DIR: checks the packages in DIR. It installs them, so run it in
+# the container from ../Dockerfile.
 set -uo pipefail
 cd "$1"
 failed=0
@@ -19,7 +19,7 @@ check() { # NAME COMMAND...: the command must succeed
 is() { [ "$1" = "$2" ] || { echo "got '$1' instead of '$2'"; false; }; }
 none() { ! grep .; } # no input
 
-mapfile -t files < <(ls | grep '\.pkg\.tar\.' | grep -v -e -debug-)
+files=(*.pkg.tar.zst)
 for p in "${files[@]}"; do
 	check "$p: owned by root, normal permissions" none < <(bsdtar -tvf "$p" |
 		awk '$3 != "root" || $4 != "root" || $1 ~ /[sStT]/ || ($1 !~ /^l/ && $1 ~ /^.....w|^........w/)')
