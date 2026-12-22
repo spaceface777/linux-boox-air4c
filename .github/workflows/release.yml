@@ -1,0 +1,69 @@
+# Builds and tests everything, then publishes a release. The newest release is
+# also the pacman repository that installed tablets get their updates from.
+name: Release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency: release
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04-arm # 26.04 has no /dev/kvm
+    timeout-minutes: 240
+    permissions:
+      contents: write # publish the release
+      id-token: write # sign it as this workflow
+      attestations: write
+    env:
+      run: docker run --rm --privileged -v /dev:/dev -v ${{ github.workspace }}:/repo air4c
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: build/sources
+          key: sources-${{ hashFiles('packages/*/PKGBUILD', 'kernel/Makefile') }}
+          restore-keys: sources-
+
+      - name: Container
+        run: |
+          mkdir -p build/{packages,sources,test}
+          docker build -t air4c .
+      - name: Packages
+        run: $run packages/build.sh
+      - name: Boot kernel
+        run: $run make -j4 -C boot
+      - name: Root file system
+        run: $run rootfs/build.sh
+
+      - name: Test the packages
+        run: $run test/packages.sh build/packages
+      - name: Test GNOME
+        run: for mode in user gdm initial-setup; do $run test/gnome.sh build/packages $mode; done
+      - name: Test the boot kernel
+        run: |
+          $run test/run.sh unpack
+          $run test/run.sh run
+      - name: Test the root file system
+        run: |
+          $run test/rootfs.sh disk
+          $run test/rootfs.sh run
+
+      - name: Sign the packages
+        run: |
+          mkdir release
+          cp build/boot.img build/packages/*.pkg.tar.zst build/packages/air4c.{db,files} release
+          zstd -T0 build/rootfs.img -o release/rootfs.img.zst
+          cd release
+          gpg --import <<< "$GPG_KEY"
+          for file in *.pkg.tar.zst air4c.db; do gpg --detach-sign "$file"; done
+        env:
+          GPG_KEY: ${{ secrets.GPG_KEY }}
+      - uses: actions/attest@v4
+        with:
+          subject-path: release/*
+      - name: Publish
+        run: gh release create "$(date +%F)-$GITHUB_RUN_NUMBER" --target "$GITHUB_SHA" --generate-notes release/*
+        env:
+          GH_TOKEN: ${{ github.token }}
