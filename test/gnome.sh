@@ -40,6 +40,7 @@ if [ "$(id -u)" = 0 ]; then
 		org.gnome.DisplayManager.Manager Version "<'51'>" > /dev/null
 
 	useradd -m anna
+	chown anna /sys/bus/i2c/drivers/air4c-tcon/1-0034/quality
 	install -d -o anna -m700 /run/anna
 	exec su anna -c "XDG_RUNTIME_DIR=/run/anna XDG_SESSION_TYPE=wayland MODE=$2 dbus-run-session bash $0 $1 $2 2> /tmp/session.log"
 fi
@@ -145,9 +146,11 @@ is "refreshes once at the start" "$(refreshes)" 1
 
 if [ "$MODE" = user ]; then
 	before=$(refreshes)
-	js "Main.panel.statusArea['air4c-refresh'].get_first_child().emit('clicked', 1)" > /dev/null
+	js "globalThis.frames = 0; globalThis.counter = global.stage.connect('after-paint', () => frames++);
+		Main.panel.statusArea['air4c-refresh'].get_first_child().emit('clicked', 1)" > /dev/null
 	sleep 1
 	is "the button refreshes" "$(refreshes)" $((before + 1))
+	is "a refresh comes with a new picture" "$(js "global.stage.disconnect(counter); frames > 0")" true
 	is "animations are off" "$(gsettings get org.gnome.desktop.interface enable-animations)" false
 
 	js "globalThis.finger = global.stage.context.get_backend().get_default_seat().create_virtual_device(
@@ -187,9 +190,33 @@ if [ "$MODE" = user ]; then
 	grey_square
 	is "lock screen is drawn in 16 shades" "$(quality)" 1
 	is "lock screen has no dots" "$(greys /tmp/screen.png)" "[128] False"
-	js "Main.screenShield.deactivate(false)" > /dev/null
-	sleep 2
+	# After a wake-up the panel first refuses orders, and then shows the old picture.
+	chmod 444 /sys/bus/i2c/drivers/air4c-tcon/1-0034/quality
+	js "Main.uiGroup.queue_redraw()" > /dev/null
+	sleep 1
+	orders=$(stat -c %s /sys/bus/i2c/drivers/air4c-tcon/1-0034/quality)
+	chmod 666 /sys/bus/i2c/drivers/air4c-tcon/1-0034/quality
+	sleep 1.5
+	orders=$(($(stat -c %s /sys/bus/i2c/drivers/air4c-tcon/1-0034/quality) - orders))
+	is "orders the lock screen again after a wake-up" "$((orders > 1))" 1
+
+	before=$(refreshes)
+	js "Main.screenShield.deactivate(false);
+		globalThis.moving = setInterval(() => Main.uiGroup.queue_redraw(), 100);
+		setTimeout(() => clearInterval(moving), 1500)" > /dev/null
+	sleep 1.4
+	is "no refresh before the desktop is drawn" "$(refreshes)" "$before"
+	sleep 1.6
+	is "one refresh after that" "$(refreshes)" $((before + 1))
 	is "unlocks" "$(js Main.sessionMode.currentMode)" user
+	js "Main.screenShield.lock(false)" > /dev/null
+	sleep .5
+	before=$(refreshes)
+	js "Main.screenShield.deactivate(false);
+		globalThis.moving = setInterval(() => Main.uiGroup.queue_redraw(), 100)" > /dev/null
+	sleep 4.5
+	is "one refresh also when something keeps moving" "$(refreshes)" $((before + 1))
+	js "clearInterval(moving)" > /dev/null
 	is "desktop is drawn fast again" "$(quality)" 0
 	is "hides the accessibility icon after unlocking" "$(js "$icon")" false
 

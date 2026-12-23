@@ -8,6 +8,9 @@ import {PanelFile} from './panel.js';
 
 const REFRESH_TIME = 1000;
 const START = 1000;
+const STILL = 500;
+const LONGEST = 2500;
+const VIDEO = 100;
 const RETRY = 500;
 const TRIES = 6;
 
@@ -34,10 +37,10 @@ export class Refresh {
                 this.request(300);
         }, this);
 
-        // Refresh the desktop, not the lock screen that is still visible.
         Main.screenShield.connectObject('locked-changed', () => {
+            this._cancel();
             if (!Main.screenShield.locked)
-                this.request(300);
+                this._requestOnceStill();
         }, this);
 
         settings.connectObject('changed::show-refresh-button', () => this._syncButton(), this);
@@ -48,29 +51,64 @@ export class Refresh {
         this.request(START);
     }
 
+    // A refresh that comes before the desktop is drawn only cleans the lock
+    // screen, and the desktop then leaves new ghosts. Do not wait forever.
+    _requestOnceStill() {
+        const end = GLib.get_monotonic_time() / 1000 + LONGEST;
+        const wait = () => {
+            const left = end - GLib.get_monotonic_time() / 1000;
+            this._request(Math.clamp(left, 0, STILL));
+        };
+        this._paintId = global.stage.connect('after-paint', wait);
+        wait();
+    }
+
     // Replaces a refresh that has not started yet
-    request(delay, tries = TRIES) {
+    request(delay) {
         this._cancel();
+        this._request(delay);
+    }
+
+    _request(delay, tries = TRIES) {
+        this._cancelTimer();
         const now = GLib.get_monotonic_time() / 1000;
         const wait = Math.max(delay, this._last + REFRESH_TIME - now);
         this._id = GLib.timeout_add_once(GLib.PRIORITY_DEFAULT, wait, () => {
             this._id = 0;
+            this._cancel();
             if (!this._display.on)
                 return;
-            try {
-                this._file.write('1');
-                this._last = GLib.get_monotonic_time() / 1000;
-            } catch (e) {
-                // After a wake-up the controller needs a moment.
-                if (tries > 1)
-                    this.request(RETRY, tries - 1);
-                else
-                    console.error(`Air4C: cannot refresh the screen: ${e.message}`);
-            }
+            // The panel only refreshes from running video, and that stops
+            // while nothing changes.
+            global.stage.queue_redraw();
+            this._id = GLib.timeout_add_once(GLib.PRIORITY_DEFAULT, VIDEO, () => {
+                this._id = 0;
+                this._refresh(tries);
+            });
         });
     }
 
+    _refresh(tries) {
+        try {
+            this._file.write('1');
+            this._last = GLib.get_monotonic_time() / 1000;
+        } catch (e) {
+            // After a wake-up the controller needs a moment.
+            if (tries > 1)
+                this._request(RETRY, tries - 1);
+            else
+                console.error(`Air4C: cannot refresh the screen: ${e.message}`);
+        }
+    }
+
     _cancel() {
+        this._cancelTimer();
+        if (this._paintId)
+            global.stage.disconnect(this._paintId);
+        this._paintId = 0;
+    }
+
+    _cancelTimer() {
         if (this._id)
             GLib.source_remove(this._id);
         this._id = 0;
