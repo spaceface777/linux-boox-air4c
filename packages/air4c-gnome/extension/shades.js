@@ -16,8 +16,6 @@ export class Shades {
     constructor(display) {
         this._display = display;
         this._file = new PanelFile('quality');
-        // The previous session may have ended while it was locked.
-        this._file.write('0');
         display.connectObject('changed', () => this._sync(), this);
         Main.screenShield?.connectObject('locked-changed', () => this._sync(), this);
         this._sync();
@@ -37,30 +35,33 @@ export class Shades {
     _changed() {
         const now = GLib.get_monotonic_time() / 1000;
         this._since ??= now;
-        this._draw(Math.min(STILL, Math.max(0, this._since + LONGEST - now)), TRIES);
+        this._draw(Math.clamp(this._since + LONGEST - now, 0, STILL));
     }
 
-    _draw(delay, tries) {
+    _draw(delay, quality = true, tries = TRIES) {
         this._cancel();
         this._id = GLib.timeout_add_once(GLib.PRIORITY_DEFAULT, delay, () => {
             this._id = 0;
             this._since = null;
-            if (!this._display.on)
-                return;
-            try {
-                this._file.write('1');
-                // It first shows the old picture after a wake-up. Order again
-                // for the new one.
-                if (tries < TRIES)
-                    this._draw(AWAKE, TRIES);
-            } catch (e) {
-                // After a wake-up the controller needs a moment.
-                if (tries > 1)
-                    this._draw(RETRY, tries - 1);
-                else
-                    console.error(`Air4C: cannot draw the lock screen: ${e.message}`);
-            }
+            this._write(quality, tries);
         });
+    }
+
+    _write(quality, tries) {
+        if (quality && !this._display.on)
+            return;
+        try {
+            this._file.write(quality ? '1' : '0');
+            // After waking, the panel first shows the old picture.
+            if (quality && tries < TRIES)
+                this._draw(AWAKE);
+        } catch (e) {
+            // The controller may still be waking up, even at unlock.
+            if (tries > 1)
+                this._draw(RETRY, quality, tries - 1);
+            else
+                console.error(`Air4C: cannot set panel quality: ${e.message}`);
+        }
     }
 
     _cancel() {
@@ -69,19 +70,19 @@ export class Shades {
         this._id = 0;
     }
 
-    _stop() {
+    _stop(tries = TRIES) {
         this._cancel();
         this._since = null;
-        if (!this._paintId)
-            return;
-        global.stage.disconnect(this._paintId);
+        if (this._paintId)
+            global.stage.disconnect(this._paintId);
         this._paintId = 0;
-        this._file.write('0');
+        // The previous session may also have ended while it was locked.
+        this._write(false, tries);
     }
 
     destroy() {
         this._display.disconnectObject(this);
         Main.screenShield?.disconnectObject(this);
-        this._stop();
+        this._stop(1);
     }
 }

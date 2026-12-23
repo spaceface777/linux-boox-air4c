@@ -200,13 +200,16 @@ if [ "$MODE" = user ]; then
 	orders=$(($(stat -c %s /sys/bus/i2c/drivers/air4c-tcon/1-0034/quality) - orders))
 	is "orders the lock screen again after a wake-up" "$((orders > 1))" 1
 
+	chmod 444 /sys/bus/i2c/drivers/air4c-tcon/1-0034/quality
 	before=$(refreshes)
 	js "Main.screenShield.deactivate(false);
 		globalThis.moving = setInterval(() => Main.uiGroup.queue_redraw(), 100);
 		setTimeout(() => clearInterval(moving), 1500)" > /dev/null
 	sleep 1.4
+	chmod 666 /sys/bus/i2c/drivers/air4c-tcon/1-0034/quality
 	is "no refresh before the desktop is drawn" "$(refreshes)" "$before"
 	sleep 1.6
+	is "retries fast mode after unlocking" "$(quality)" 0
 	is "one refresh after that" "$(refreshes)" $((before + 1))
 	is "unlocks" "$(js Main.sessionMode.currentMode)" user
 	js "Main.screenShield.lock(false)" > /dev/null
