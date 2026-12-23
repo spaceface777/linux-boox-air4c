@@ -55,6 +55,7 @@ check "pacman only takes signed packages" grep -qx PackageRequired <(pacman-conf
 check "updates come from our releases" grep -q "^Server = https://github.com/.*/releases/latest/download" <(pacman-conf --repo=air4c)
 check "list of our packages is not from the build" test ! -e /var/lib/pacman/sync/air4c.db
 check "theme for new users" test -e /etc/skel/.config/gtk-4.0/gtk.css
+check "panel goes off while reading" grep -qx 5000 /sys/module/drm_kms_helper/parameters/self_refresh_ms
 echo "info  $(uname -r), $(pacman -Qq | wc -l) packages"
 echo "info  $(free -m | awk '/Mem/{print $3}') MB of memory used"
 sleep 5

@@ -1,0 +1,462 @@
+Display: turn the panel off after a while without changes, and on again at the first touch
+
+diff --git a/drivers/gpu/drm/drm_atomic_helper.c b/drivers/gpu/drm/drm_atomic_helper.c
+index ccfe384..3518ee7 100644
+--- a/drivers/gpu/drm/drm_atomic_helper.c
++++ b/drivers/gpu/drm/drm_atomic_helper.c
+@@ -688,7 +688,10 @@ drm_atomic_helper_check_modeset(struct drm_device *dev,
+ 			new_crtc_state->connectors_changed = true;
+ 		}
+ 
+-		if (old_crtc_state->active != new_crtc_state->active) {
++		/* In self refresh, active is off, but the CRTC still counts as on. */
++		if (old_crtc_state->active != new_crtc_state->active ||
++		    (old_crtc_state->self_refresh_active &&
++		     !drm_atomic_crtc_effectively_active(new_crtc_state))) {
+ 			drm_dbg_atomic(dev, "[CRTC:%d:%s] active changed\n",
+ 				       crtc->base.id, crtc->name);
+ 			new_crtc_state->active_changed = true;
+@@ -1298,10 +1301,7 @@ drm_atomic_helper_commit_crtc_disable(struct drm_device *dev, struct drm_atomic_
+ 		 * Self-refresh is not a true "disable"; ensure vblank remains
+ 		 * enabled.
+ 		 */
+-		if (new_crtc_state->self_refresh_active)
+-			WARN_ONCE(ret != 0,
+-				  "driver disabled vblank in self-refresh\n");
+-		else
++		if (!new_crtc_state->self_refresh_active)
+ 			WARN_ONCE(ret != -EINVAL,
+ 				  "driver forgot to call drm_crtc_vblank_off()\n");
+ 		if (ret == 0)
+diff --git a/drivers/gpu/drm/drm_panel.c b/drivers/gpu/drm/drm_panel.c
+index c00529b..a6a9f62 100644
+--- a/drivers/gpu/drm/drm_panel.c
++++ b/drivers/gpu/drm/drm_panel.c
+@@ -122,6 +122,26 @@ static void panel_bridge_detach(struct drm_bridge *bridge)
+ 		drm_connector_cleanup(connector);
+ }
+ 
++static int panel_bridge_atomic_check(struct drm_bridge *bridge,
++				     struct drm_bridge_state *bridge_state,
++				     struct drm_crtc_state *crtc_state,
++				     struct drm_connector_state *conn_state)
++{
++	if (drm_bridge_to_panel(bridge)->self_refresh_off)
++		conn_state->self_refresh_aware = true;
++	return 0;
++}
++
++/* Self refresh has already switched the panel off. */
++static bool panel_bridge_is_off(struct drm_panel *panel,
++				struct drm_atomic_commit *state,
++				struct drm_crtc *crtc)
++{
++	struct drm_crtc_state *old = drm_atomic_get_old_crtc_state(state, crtc);
++
++	return panel->self_refresh_off && old && old->self_refresh_active;
++}
++
+ static void panel_bridge_atomic_pre_enable(struct drm_bridge *bridge,
+ 					   struct drm_atomic_commit *atomic_state)
+ {
+@@ -135,7 +155,8 @@ static void panel_bridge_atomic_pre_enable(struct drm_bridge *bridge,
+ 		return;
+ 
+ 	old_crtc_state = drm_atomic_get_old_crtc_state(atomic_state, crtc);
+-	if (old_crtc_state && old_crtc_state->self_refresh_active)
++	if (old_crtc_state && old_crtc_state->self_refresh_active &&
++	    !panel->self_refresh_off)
+ 		return;
+ 
+ 	drm_panel_prepare(panel);
+@@ -154,7 +175,8 @@ static void panel_bridge_atomic_enable(struct drm_bridge *bridge,
+ 		return;
+ 
+ 	old_crtc_state = drm_atomic_get_old_crtc_state(atomic_state, crtc);
+-	if (old_crtc_state && old_crtc_state->self_refresh_active)
++	if (old_crtc_state && old_crtc_state->self_refresh_active &&
++	    !panel->self_refresh_off)
+ 		return;
+ 
+ 	drm_panel_enable(panel);
+@@ -173,7 +195,10 @@ static void panel_bridge_atomic_disable(struct drm_bridge *bridge,
+ 		return;
+ 
+ 	new_crtc_state = drm_atomic_get_new_crtc_state(atomic_state, crtc);
+-	if (new_crtc_state && new_crtc_state->self_refresh_active)
++	if (new_crtc_state && new_crtc_state->self_refresh_active &&
++	    !panel->self_refresh_off)
++		return;
++	if (panel_bridge_is_off(panel, atomic_state, crtc))
+ 		return;
+ 
+ 	drm_panel_disable(panel);
+@@ -192,7 +217,10 @@ static void panel_bridge_atomic_post_disable(struct drm_bridge *bridge,
+ 		return;
+ 
+ 	new_crtc_state = drm_atomic_get_new_crtc_state(atomic_state, crtc);
+-	if (new_crtc_state && new_crtc_state->self_refresh_active)
++	if (new_crtc_state && new_crtc_state->self_refresh_active &&
++	    !panel->self_refresh_off)
++		return;
++	if (panel_bridge_is_off(panel, atomic_state, crtc))
+ 		return;
+ 
+ 	drm_panel_unprepare(panel);
+@@ -219,6 +247,7 @@ static void panel_bridge_debugfs_init(struct drm_bridge *bridge,
+ static const struct drm_bridge_funcs panel_bridge_bridge_funcs = {
+ 	.attach = panel_bridge_attach,
+ 	.detach = panel_bridge_detach,
++	.atomic_check = panel_bridge_atomic_check,
+ 	.atomic_pre_enable = panel_bridge_atomic_pre_enable,
+ 	.atomic_enable = panel_bridge_atomic_enable,
+ 	.atomic_disable = panel_bridge_atomic_disable,
+diff --git a/drivers/gpu/drm/drm_self_refresh_helper.c b/drivers/gpu/drm/drm_self_refresh_helper.c
+index 37ec7fb..d075d16 100644
+--- a/drivers/gpu/drm/drm_self_refresh_helper.c
++++ b/drivers/gpu/drm/drm_self_refresh_helper.c
+@@ -8,6 +8,8 @@
+ #include <linux/average.h>
+ #include <linux/bitops.h>
+ #include <linux/export.h>
++#include <linux/input.h>
++#include <linux/moduleparam.h>
+ #include <linux/slab.h>
+ #include <linux/workqueue.h>
+ 
+@@ -54,11 +56,18 @@
+ 
+ #define SELF_REFRESH_AVG_SEED_MS 200
+ 
++static unsigned int self_refresh_ms;
++module_param(self_refresh_ms, uint, 0644);
++MODULE_PARM_DESC(self_refresh_ms, "Shortest time without changes before self refresh (0: never)");
++
+ DECLARE_EWMA(psr_time, 4, 4)
+ 
+ struct drm_self_refresh_data {
+ 	struct drm_crtc *crtc;
+ 	struct delayed_work entry_work;
++	struct work_struct exit_work;
++	struct input_handler input;
++	unsigned long last_input;
+ 
+ 	struct mutex avg_mutex;
+ 	struct ewma_psr_time entry_avg_ms;
+@@ -108,6 +117,9 @@ retry:
+ 			goto out;
+ 	}
+ 
++	if (!crtc_state->active || !READ_ONCE(self_refresh_ms))
++		goto out;
++
+ 	crtc_state->active = false;
+ 	crtc_state->self_refresh_active = true;
+ 
+@@ -130,6 +142,106 @@ out_drop_locks:
+ 	drm_modeset_acquire_fini(&ctx);
+ }
+ 
++/*
++ * Somebody touches the device, so a new picture will come soon. Leave self
++ * refresh now, with the old picture, rather than when the new one is ready.
++ */
++static void drm_self_refresh_helper_exit_work(struct work_struct *work)
++{
++	struct drm_self_refresh_data *sr_data = container_of(work,
++				struct drm_self_refresh_data, exit_work);
++	struct drm_crtc *crtc = sr_data->crtc;
++	struct drm_modeset_acquire_ctx ctx;
++	struct drm_atomic_commit *state;
++	struct drm_crtc_state *crtc_state;
++	int ret = 0;
++
++	state = drm_atomic_commit_alloc(crtc->dev);
++	if (!state)
++		return;
++	drm_modeset_acquire_init(&ctx, 0);
++retry:
++	state->acquire_ctx = &ctx;
++	/* The copy that this makes is no longer in self refresh. */
++	crtc_state = drm_atomic_get_crtc_state(state, crtc);
++	ret = PTR_ERR_OR_ZERO(crtc_state);
++	if (!ret && crtc->state->self_refresh_active)
++		ret = drm_atomic_commit(state);
++	else if (!ret && delayed_work_pending(&sr_data->entry_work))
++		mod_delayed_work(system_percpu_wq, &sr_data->entry_work,
++				 msecs_to_jiffies(READ_ONCE(self_refresh_ms)));
++	if (ret == -EDEADLK) {
++		drm_atomic_commit_clear(state);
++		ret = drm_modeset_backoff(&ctx);
++		if (!ret)
++			goto retry;
++	}
++	drm_atomic_commit_put(state);
++	drm_modeset_drop_locks(&ctx);
++	drm_modeset_acquire_fini(&ctx);
++}
++
++static void drm_self_refresh_input_event(struct input_handle *handle,
++					 unsigned int type, unsigned int code,
++					 int value)
++{
++	struct drm_self_refresh_data *sr_data = handle->handler->private;
++
++	if (!READ_ONCE(self_refresh_ms) ||
++	    time_before(jiffies, sr_data->last_input + HZ / 10))
++		return;
++	sr_data->last_input = jiffies;
++	queue_work(system_highpri_wq, &sr_data->exit_work);
++}
++
++static int drm_self_refresh_input_connect(struct input_handler *handler,
++					  struct input_dev *dev,
++					  const struct input_device_id *id)
++{
++	struct input_handle *handle = kzalloc_obj(*handle);
++	int ret;
++
++	if (!handle)
++		return -ENOMEM;
++	handle->dev = dev;
++	handle->handler = handler;
++	handle->name = "self-refresh";
++	ret = input_register_handle(handle);
++	if (ret)
++		goto free;
++	ret = input_open_device(handle);
++	if (ret)
++		goto unregister;
++	return 0;
++
++unregister:
++	input_unregister_handle(handle);
++free:
++	kfree(handle);
++	return ret;
++}
++
++static void drm_self_refresh_input_disconnect(struct input_handle *handle)
++{
++	input_close_device(handle);
++	input_unregister_handle(handle);
++	kfree(handle);
++}
++
++#define SELF_REFRESH_KEY(key) {					\
++	.flags = INPUT_DEVICE_ID_MATCH_KEYBIT,			\
++	.keybit = { [BIT_WORD(key)] = BIT_MASK(key) },		\
++}
++
++/* Touchscreens, pens, mice and keyboards */
++static const struct input_device_id drm_self_refresh_input_ids[] = {
++	SELF_REFRESH_KEY(BTN_TOUCH),
++	SELF_REFRESH_KEY(BTN_TOOL_PEN),
++	SELF_REFRESH_KEY(BTN_LEFT),
++	SELF_REFRESH_KEY(KEY_ENTER),
++	{}
++};
++
+ /**
+  * drm_self_refresh_helper_update_avg_times - Updates a crtc's SR time averages
+  * @state: the state which has just been applied to hardware
+@@ -218,6 +330,7 @@ void drm_self_refresh_helper_alter_state(struct drm_atomic_commit *state)
+ 			 ewma_psr_time_read(&sr_data->exit_avg_ms)) * 2;
+ 		mutex_unlock(&sr_data->avg_mutex);
+ 
++		delay = max(delay, READ_ONCE(self_refresh_ms));
+ 		mod_delayed_work(system_percpu_wq, &sr_data->entry_work,
+ 				 msecs_to_jiffies(delay));
+ 	}
+@@ -244,6 +357,7 @@ int drm_self_refresh_helper_init(struct drm_crtc *crtc)
+ 
+ 	INIT_DELAYED_WORK(&sr_data->entry_work,
+ 			  drm_self_refresh_helper_entry_work);
++	INIT_WORK(&sr_data->exit_work, drm_self_refresh_helper_exit_work);
+ 	sr_data->crtc = crtc;
+ 	mutex_init(&sr_data->avg_mutex);
+ 	ewma_psr_time_init(&sr_data->entry_avg_ms);
+@@ -258,6 +372,16 @@ int drm_self_refresh_helper_init(struct drm_crtc *crtc)
+ 	ewma_psr_time_add(&sr_data->exit_avg_ms, SELF_REFRESH_AVG_SEED_MS);
+ 
+ 	crtc->self_refresh_data = sr_data;
++
++	sr_data->last_input = jiffies;
++	sr_data->input.name = "drm-self-refresh";
++	sr_data->input.private = sr_data;
++	sr_data->input.event = drm_self_refresh_input_event;
++	sr_data->input.connect = drm_self_refresh_input_connect;
++	sr_data->input.disconnect = drm_self_refresh_input_disconnect;
++	sr_data->input.id_table = drm_self_refresh_input_ids;
++	if (input_register_handler(&sr_data->input))
++		sr_data->input.private = NULL;
+ 	return 0;
+ }
+ EXPORT_SYMBOL(drm_self_refresh_helper_init);
+@@ -276,6 +400,10 @@ void drm_self_refresh_helper_cleanup(struct drm_crtc *crtc)
+ 
+ 	crtc->self_refresh_data = NULL;
+ 
++	if (sr_data->input.private)
++		input_unregister_handler(&sr_data->input);
++	cancel_work_sync(&sr_data->exit_work);
++
+ 	cancel_delayed_work_sync(&sr_data->entry_work);
+ 	kfree(sr_data);
+ }
+diff --git a/drivers/gpu/drm/msm/dsi/dsi_manager.c b/drivers/gpu/drm/msm/dsi/dsi_manager.c
+index 531d4ff..a4a87e3 100644
+--- a/drivers/gpu/drm/msm/dsi/dsi_manager.c
++++ b/drivers/gpu/drm/msm/dsi/dsi_manager.c
+@@ -340,10 +340,16 @@ static void dsi_mgr_bridge_post_disable(struct drm_bridge *bridge,
+ 	struct msm_dsi *msm_dsi1 = dsi_mgr_get_dsi(DSI_1);
+ 	struct mipi_dsi_host *host = msm_dsi->host;
+ 	bool is_bonded_dsi = IS_BONDED_DSI();
++	struct drm_crtc *crtc;
+ 	int ret;
+ 
+ 	DBG("id=%d", id);
+ 
++	/* Self refresh has already switched everything off. */
++	crtc = drm_atomic_get_old_crtc_for_encoder(commit, bridge->encoder);
++	if (crtc && drm_atomic_get_old_crtc_state(commit, crtc)->self_refresh_active)
++		return;
++
+ 	/*
+ 	 * Do nothing with the host if it is slave-DSI in case of bonded DSI.
+ 	 * It is safe to call dsi_mgr_phy_disable() here because a single PHY
+diff --git a/drivers/gpu/drm/msm/msm_atomic.c b/drivers/gpu/drm/msm/msm_atomic.c
+index a8babf1..d1ace0a 100644
+--- a/drivers/gpu/drm/msm/msm_atomic.c
++++ b/drivers/gpu/drm/msm/msm_atomic.c
+@@ -4,7 +4,10 @@
+  * Author: Rob Clark <robdclark@gmail.com>
+  */
+ 
++#include <linux/delay.h>
++
+ #include <drm/drm_atomic_uapi.h>
++#include <drm/drm_framebuffer.h>
+ #include <drm/drm_vblank.h>
+ 
+ #include "msm_atomic_trace.h"
+@@ -210,6 +213,80 @@ int msm_atomic_check(struct drm_device *dev, struct drm_atomic_commit *state)
+ 	return drm_atomic_helper_check(dev, state);
+ }
+ 
++/* Can the new picture simply be swapped for the last one? */
++static bool same_layout(struct drm_plane_state *a, struct drm_plane_state *b)
++{
++	return a->fb && b->fb && a->fb->format == b->fb->format &&
++	       a->fb->modifier == b->fb->modifier &&
++	       a->fb->width == b->fb->width && a->fb->height == b->fb->height &&
++	       a->fb->pitches[0] == b->fb->pitches[0] &&
++	       a->rotation == b->rotation && drm_rect_equals(&a->src, &b->src) &&
++	       drm_rect_equals(&a->dst, &b->dst);
++}
++
++static bool swap_pictures(struct drm_atomic_commit *state)
++{
++	struct drm_plane_state *old, *new;
++	struct drm_plane *plane;
++	bool found = false;
++	int i;
++
++	for_each_oldnew_plane_in_state(state, plane, old, new, i) {
++		if (same_layout(old, new)) {
++			swap(old->fb, new->fb);
++			found = true;
++		}
++	}
++	return found;
++}
++
++static unsigned int last_picture_ms = 150;
++module_param(last_picture_ms, uint, 0644);
++MODULE_PARM_DESC(last_picture_ms, "How long to show the last picture again after power-on");
++
++/*
++ * E Ink keeps its image while everything is off, but its controller forgets
++ * it. The controller takes the first picture for the one on the panel, and then
++ * only draws changes. So send the last picture again before the new one.
++ */
++static bool msm_atomic_show_last_picture(struct drm_atomic_commit *state,
++					 unsigned int crtc_mask)
++{
++	struct msm_drm_private *priv = state->dev->dev_private;
++	struct msm_kms *kms = priv->kms;
++	struct drm_crtc_state *old, *new;
++	struct drm_pending_vblank_event *event;
++	struct drm_crtc *crtc;
++
++	/* There is only one display. */
++	if (!last_picture_ms || hweight32(crtc_mask) != 1)
++		return false;
++	crtc = drm_crtc_from_index(state->dev, __ffs(crtc_mask));
++	old = drm_atomic_get_old_crtc_state(state, crtc);
++	new = drm_atomic_get_new_crtc_state(state, crtc);
++	if (old->active || !new->active || !swap_pictures(state))
++		return false;
++
++	/* This one is for the new picture. */
++	event = new->event;
++	new->event = NULL;
++
++	drm_atomic_helper_commit_planes(state->dev, state, 0);
++	drm_atomic_helper_commit_modeset_enables(state->dev, state);
++	vblank_get(kms, crtc_mask);
++	kms->funcs->flush_commit(kms, crtc_mask);
++	unlock_crtcs(kms, crtc_mask);
++	kms->funcs->wait_flush(kms, crtc_mask);
++	vblank_put(kms, crtc_mask);
++	msleep(last_picture_ms);
++	lock_crtcs(kms, crtc_mask);
++	kms->funcs->complete_commit(kms, crtc_mask);
++
++	swap_pictures(state);
++	new->event = event;
++	return true;
++}
++
+ void msm_atomic_commit_tail(struct drm_atomic_commit *state)
+ {
+ 	struct drm_device *dev = state->dev;
+@@ -218,6 +295,7 @@ void msm_atomic_commit_tail(struct drm_atomic_commit *state)
+ 	struct drm_crtc *async_crtc = NULL;
+ 	unsigned crtc_mask = get_crtc_mask(state);
+ 	bool async = can_do_async(state, &async_crtc);
++	bool enabled;
+ 
+ 	trace_msm_atomic_commit_tail_start(async, crtc_mask);
+ 
+@@ -245,8 +323,10 @@ void msm_atomic_commit_tail(struct drm_atomic_commit *state)
+ 	 * Push atomic updates down to hardware:
+ 	 */
+ 	drm_atomic_helper_commit_modeset_disables(dev, state);
++	enabled = msm_atomic_show_last_picture(state, crtc_mask);
+ 	drm_atomic_helper_commit_planes(dev, state, 0);
+-	drm_atomic_helper_commit_modeset_enables(dev, state);
++	if (!enabled)
++		drm_atomic_helper_commit_modeset_enables(dev, state);
+ 
+ 	if (async) {
+ 		struct msm_pending_timer *timer =
+diff --git a/include/drm/drm_panel.h b/include/drm/drm_panel.h
+index 58113ea..84e62a1 100644
+--- a/include/drm/drm_panel.h
++++ b/include/drm/drm_panel.h
+@@ -288,6 +288,14 @@ struct drm_panel {
+ 	 */
+ 	bool prepare_prev_first;
+ 
++	/**
++	 * @self_refresh_off:
++	 *
++	 * The panel keeps its image without power, so switch it off completely
++	 * for self refresh.
++	 */
++	bool self_refresh_off;
++
+ 	/**
+ 	 * @prepared:
+ 	 *

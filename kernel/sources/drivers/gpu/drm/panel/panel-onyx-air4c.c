@@ -15,6 +15,8 @@
 #include <linux/pinctrl/consumer.h>
 #include <linux/pm.h>
 #include <linux/regulator/consumer.h>
+#include <linux/suspend.h>
+#include <linux/workqueue.h>
 
 #include <drm/drm_connector.h>
 #include <drm/drm_mipi_dsi.h>
@@ -23,14 +25,16 @@
 #include <drm/drm_panel.h>
 #include <drm/drm_probe_helper.h>
 
-#define REG_FULL_REFRESH	0x01	/* write 0: one flashing refresh */
+#define REG_FULL_REFRESH	0x01	/* 7: a gentle one, needs video. 0: flashes */
 #define REG_FAST_WAVEFORM	0x02	/* 4: the vendor's "4T" one, 3 after power-on */
 #define REG_DISPLAY_MODE	0x06	/* 1: refresh on its own when the image changes */
-#define REG_UI_MODE			0x07	/* 0x15: draw the changes in 16 shades */
+#define REG_UI_MODE		0x07	/* 0x15: draw the changes in 16 shades */
 #define REG_DEBOUNCE		0x10	/* 4 after power-on */
 #define REG_PM_STATE		0x20	/* 0: standby */
 
+#define STANDBY_DELAY_MS	500	/* from the end of the video to standby */
 #define STANDBY_MIN_MS		2000	/* before the supplies may go off */
+#define UNUSED_MS		10000	/* started after a wake-up that needs no screen */
 
 struct air4c {
 	struct drm_panel panel;
@@ -44,9 +48,13 @@ struct air4c {
 
 	struct mutex lock;	/* the state below */
 	bool powered;
+	bool wanted;	/* the screen is on or about to be */
 	bool video;
 	bool quality;
-	unsigned long standby_since;
+	bool in_standby;
+	unsigned long off_at;	/* time of the next step of off_work */
+	struct delayed_work off_work;
+	struct work_struct on_work;
 };
 
 static struct air4c *to_air4c(struct drm_panel *panel)
@@ -64,6 +72,7 @@ static void air4c_power_off(struct air4c *p)
 	fsleep(1000);
 	regulator_bulk_disable(ARRAY_SIZE(p->supplies), p->supplies);
 	p->powered = false;
+	p->in_standby = false;
 }
 
 static int air4c_power_on(struct air4c *p)
@@ -106,10 +115,13 @@ static int air4c_prepare(struct drm_panel *panel)
 	int ret;
 
 	guard(mutex)(&p->lock);
-	if (p->powered) {
+	p->wanted = true;
+	cancel_delayed_work(&p->off_work);
+	if (p->in_standby) {
 		msleep(500);
 		gpiod_set_value_cansleep(p->standby, 0);
-	} else {
+		p->in_standby = false;
+	} else if (!p->powered) {
 		ret = air4c_power_on(p);
 		if (ret)
 			goto err;
@@ -132,6 +144,7 @@ static int air4c_prepare(struct drm_panel *panel)
 	msleep(255);
 	return 0;
 err:
+	p->wanted = false;
 	dev_err(panel->dev, "TCON did not start: %d\n", ret);
 	return ret;
 }
@@ -166,20 +179,61 @@ static int air4c_disable(struct drm_panel *panel)
 	return 0;
 }
 
+/*
+ * Standby and power-off need seconds. They run in the background, so that the
+ * screen can come back at once. The image stays all the time.
+ */
+static void air4c_next_step(struct air4c *p, unsigned int ms)
+{
+	p->off_at = jiffies + msecs_to_jiffies(ms);
+	queue_delayed_work(system_freezable_wq, &p->off_work, msecs_to_jiffies(ms));
+}
+
 static int air4c_unprepare(struct drm_panel *panel)
 {
 	struct air4c *p = to_air4c(panel);
-	int state;
 
 	guard(mutex)(&p->lock);
+	p->wanted = false;
 	gpiod_set_value_cansleep(p->panel_reset, 1);
-	msleep(500);
+	air4c_next_step(p, STANDBY_DELAY_MS);
+	return 0;
+}
+
+static void air4c_off_step(struct air4c *p)
+{
+	int state;
+
+	if (p->in_standby) {
+		air4c_power_off(p);
+		return;
+	}
 	gpiod_set_value_cansleep(p->standby, 1);
+	p->in_standby = true;
 	/* It often settles at 1 instead of 0; that is fine too. */
 	read_poll_timeout(i2c_smbus_read_byte_data, state, state <= 0, 50000,
 			  1000000, true, p->client, REG_PM_STATE);
-	p->standby_since = jiffies;
-	return 0;
+	air4c_next_step(p, STANDBY_MIN_MS);
+}
+
+static void air4c_off_work(struct work_struct *work)
+{
+	struct air4c *p = container_of(work, struct air4c, off_work.work);
+
+	guard(mutex)(&p->lock);
+	if (p->powered && !p->wanted)
+		air4c_off_step(p);
+}
+
+static void air4c_on_work(struct work_struct *work)
+{
+	struct air4c *p = container_of(work, struct air4c, on_work);
+
+	guard(mutex)(&p->lock);
+	if (p->powered || air4c_power_on(p))
+		return;		/* prepare tries again, and reports errors */
+	air4c_next_step(p, UNUSED_MS);
+	p->off_at = jiffies;	/* the system need not wait for that */
 }
 
 static const struct drm_display_mode air4c_mode = {
@@ -211,7 +265,8 @@ static const struct drm_panel_funcs air4c_funcs = {
 	.get_orientation = air4c_get_orientation,
 };
 
-/* Any write starts one full refresh, which clears ghosting. */
+/* Any write starts one full refresh, which clears ghosting. It needs a new
+ * picture within the last second, or the video has stopped. */
 static ssize_t refresh_store(struct device *dev, struct device_attribute *attr,
 			     const char *buf, size_t count)
 {
@@ -221,7 +276,7 @@ static ssize_t refresh_store(struct device *dev, struct device_attribute *attr,
 	guard(mutex)(&p->lock);
 	if (!p->video)
 		return -EHOSTDOWN;
-	ret = i2c_smbus_write_byte_data(p->client, REG_FULL_REFRESH, 0);
+	ret = i2c_smbus_write_byte_data(p->client, REG_FULL_REFRESH, 7);
 	return ret ?: count;
 }
 static DEVICE_ATTR_WO(refresh);
@@ -258,23 +313,38 @@ static struct attribute *air4c_attrs[] = {
 };
 ATTRIBUTE_GROUPS(air4c);
 
-/* The panel is in standby by now. The next prepare powers it on again. */
+/* Finish the steps before the system sleeps, unless the user changes their mind. */
 static int air4c_suspend(struct device *dev)
 {
 	struct air4c *p = dev_get_drvdata(dev);
-	unsigned long off_at;
 
+	cancel_work_sync(&p->on_work);
+	cancel_delayed_work_sync(&p->off_work);
 	guard(mutex)(&p->lock);
-	if (!p->powered || p->video)
-		return 0;
-	off_at = p->standby_since + msecs_to_jiffies(STANDBY_MIN_MS);
-	if (time_before(jiffies, off_at))
-		msleep(jiffies_to_msecs(off_at - jiffies));
-	air4c_power_off(p);
+	while (p->powered && !p->wanted) {
+		while (time_before(jiffies, p->off_at)) {
+			if (pm_wakeup_pending()) {
+				air4c_next_step(p, STANDBY_MIN_MS);
+				return -EBUSY;
+			}
+			msleep(20);
+		}
+		air4c_off_step(p);
+		cancel_delayed_work(&p->off_work);
+	}
 	return 0;
 }
 
-static DEFINE_SIMPLE_DEV_PM_OPS(air4c_pm, air4c_suspend, NULL);
+/* The FPGA needs 0.3 s to load. Start now, while the other devices wake up. */
+static int air4c_resume(struct device *dev)
+{
+	struct air4c *p = dev_get_drvdata(dev);
+
+	queue_work(system_dfl_wq, &p->on_work);
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(air4c_pm, air4c_suspend, air4c_resume);
 
 static int air4c_probe(struct i2c_client *client)
 {
@@ -299,7 +369,10 @@ static int air4c_probe(struct i2c_client *client)
 		return PTR_ERR(p);
 	p->client = client;
 	p->panel.prepare_prev_first = true;
+	p->panel.self_refresh_off = true;
 	mutex_init(&p->lock);
+	INIT_DELAYED_WORK(&p->off_work, air4c_off_work);
+	INIT_WORK(&p->on_work, air4c_on_work);
 	i2c_set_clientdata(client, p);
 
 	ret = drm_of_get_panel_orientation(dev->of_node, &p->orientation);
