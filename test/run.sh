@@ -1,8 +1,8 @@
-#!/bin/sh
+#!/bin/bash
 # run.sh unpack: in the container from ../Dockerfile: takes build/boot.img apart.
 # run.sh run: on Linux or macOS with qemu-system-aarch64: starts the boot kernel.
 #   ACCEL and TIMEOUT (seconds) are for computers that can only emulate, like GitHub's.
-set -eu
+set -euo pipefail
 cd "$(dirname "$0")/../build"
 mkdir -p test
 
@@ -25,5 +25,6 @@ run)
 		-kernel test/Image -initrd test/ramdisk \
 		-append "$(sed -n 's/^command line args: //p' test/info) panic=1" < /dev/null | tee test/log
 	grep -q "boot: no USB, restarting" test/log
+	grep -q "reboot: Restarting system" test/log
 	;;
 esac
