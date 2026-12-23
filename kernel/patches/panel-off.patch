@@ -112,7 +112,7 @@ index c00529b..a6a9f62 100644
  	.atomic_enable = panel_bridge_atomic_enable,
  	.atomic_disable = panel_bridge_atomic_disable,
 diff --git a/drivers/gpu/drm/drm_self_refresh_helper.c b/drivers/gpu/drm/drm_self_refresh_helper.c
-index 37ec7fb..6f0ae4d 100644
+index 37ec7fb..b4cb49b 100644
 --- a/drivers/gpu/drm/drm_self_refresh_helper.c
 +++ b/drivers/gpu/drm/drm_self_refresh_helper.c
 @@ -8,6 +8,8 @@
@@ -124,7 +124,7 @@ index 37ec7fb..6f0ae4d 100644
  #include <linux/slab.h>
  #include <linux/workqueue.h>
  
-@@ -54,11 +56,18 @@
+@@ -54,11 +56,19 @@
  
  #define SELF_REFRESH_AVG_SEED_MS 200
  
@@ -139,15 +139,16 @@ index 37ec7fb..6f0ae4d 100644
  	struct delayed_work entry_work;
 +	struct work_struct exit_work;
 +	struct input_handler input;
++	bool wake_on_input;
 +	unsigned long last_input;
  
  	struct mutex avg_mutex;
  	struct ewma_psr_time entry_avg_ms;
-@@ -108,6 +117,13 @@ retry:
+@@ -108,6 +118,13 @@ retry:
  			goto out;
  	}
  
-+	if (!crtc_state->active || !READ_ONCE(self_refresh_ms))
++	if (!crtc_state->active || (sr_data->wake_on_input && !READ_ONCE(self_refresh_ms)))
 +		goto out;
 +
 +	/* Something changed while this waited for the locks: later, then. */
@@ -157,7 +158,7 @@ index 37ec7fb..6f0ae4d 100644
  	crtc_state->active = false;
  	crtc_state->self_refresh_active = true;
  
-@@ -130,6 +146,106 @@ out_drop_locks:
+@@ -130,6 +147,106 @@ out_drop_locks:
  	drm_modeset_acquire_fini(&ctx);
  }
  
@@ -206,10 +207,10 @@ index 37ec7fb..6f0ae4d 100644
 +{
 +	struct drm_self_refresh_data *sr_data = handle->handler->private;
 +
-+	if (!READ_ONCE(self_refresh_ms) ||
-+	    time_before(jiffies, sr_data->last_input + HZ / 10))
++	if (!READ_ONCE(self_refresh_ms) || !READ_ONCE(sr_data->crtc->dev->registered) ||
++	    time_before(jiffies, READ_ONCE(sr_data->last_input) + HZ / 10))
 +		return;
-+	sr_data->last_input = jiffies;
++	WRITE_ONCE(sr_data->last_input, jiffies);
 +	queue_work(system_highpri_wq, &sr_data->exit_work);
 +}
 +
@@ -264,15 +265,16 @@ index 37ec7fb..6f0ae4d 100644
  /**
   * drm_self_refresh_helper_update_avg_times - Updates a crtc's SR time averages
   * @state: the state which has just been applied to hardware
-@@ -218,6 +334,7 @@ void drm_self_refresh_helper_alter_state(struct drm_atomic_commit *state)
+@@ -218,6 +335,8 @@ void drm_self_refresh_helper_alter_state(struct drm_atomic_commit *state)
  			 ewma_psr_time_read(&sr_data->exit_avg_ms)) * 2;
  		mutex_unlock(&sr_data->avg_mutex);
  
-+		delay = max(delay, READ_ONCE(self_refresh_ms));
++		if (sr_data->wake_on_input)
++			delay = max(delay, READ_ONCE(self_refresh_ms));
  		mod_delayed_work(system_percpu_wq, &sr_data->entry_work,
  				 msecs_to_jiffies(delay));
  	}
-@@ -244,6 +361,7 @@ int drm_self_refresh_helper_init(struct drm_crtc *crtc)
+@@ -244,6 +363,7 @@ int drm_self_refresh_helper_init(struct drm_crtc *crtc)
  
  	INIT_DELAYED_WORK(&sr_data->entry_work,
  			  drm_self_refresh_helper_entry_work);
@@ -280,10 +282,17 @@ index 37ec7fb..6f0ae4d 100644
  	sr_data->crtc = crtc;
  	mutex_init(&sr_data->avg_mutex);
  	ewma_psr_time_init(&sr_data->entry_avg_ms);
-@@ -258,6 +376,16 @@ int drm_self_refresh_helper_init(struct drm_crtc *crtc)
- 	ewma_psr_time_add(&sr_data->exit_avg_ms, SELF_REFRESH_AVG_SEED_MS);
+@@ -262,6 +382,26 @@ int drm_self_refresh_helper_init(struct drm_crtc *crtc)
+ }
+ EXPORT_SYMBOL(drm_self_refresh_helper_init);
  
- 	crtc->self_refresh_data = sr_data;
++void drm_self_refresh_helper_enable_input(struct drm_crtc *crtc)
++{
++	struct drm_self_refresh_data *sr_data = crtc->self_refresh_data;
++
++	sr_data->wake_on_input = true;
++	if (!IS_REACHABLE(CONFIG_INPUT))
++		return;
 +
 +	sr_data->last_input = jiffies;
 +	sr_data->input.name = "drm-self-refresh";
@@ -294,19 +303,39 @@ index 37ec7fb..6f0ae4d 100644
 +	sr_data->input.id_table = drm_self_refresh_input_ids;
 +	if (input_register_handler(&sr_data->input))
 +		sr_data->input.private = NULL;
- 	return 0;
- }
- EXPORT_SYMBOL(drm_self_refresh_helper_init);
-@@ -276,6 +404,10 @@ void drm_self_refresh_helper_cleanup(struct drm_crtc *crtc)
++}
++EXPORT_SYMBOL(drm_self_refresh_helper_enable_input);
++
+ /**
+  * drm_self_refresh_helper_cleanup - Cleans up self refresh helpers for a crtc
+  * @crtc: the crtc to cleanup
+@@ -274,9 +414,12 @@ void drm_self_refresh_helper_cleanup(struct drm_crtc *crtc)
+ 	if (!sr_data)
+ 		return;
  
- 	crtc->self_refresh_data = NULL;
- 
-+	if (sr_data->input.private)
+-	crtc->self_refresh_data = NULL;
++	if (IS_REACHABLE(CONFIG_INPUT) && sr_data->input.private)
 +		input_unregister_handler(&sr_data->input);
 +	cancel_work_sync(&sr_data->exit_work);
-+
+ 
  	cancel_delayed_work_sync(&sr_data->entry_work);
++	crtc->self_refresh_data = NULL;
  	kfree(sr_data);
+ }
+ EXPORT_SYMBOL(drm_self_refresh_helper_cleanup);
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+index 6f68452..41ae7c9 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+@@ -1939,6 +1939,9 @@ struct drm_crtc *dpu_crtc_init(struct drm_device *dev, struct drm_plane *plane,
+ 		return ERR_PTR(ret);
+ 	}
+ 
++	if (dpu_kms->base.eink)
++		drm_self_refresh_helper_enable_input(crtc);
++
+ 	DRM_DEBUG_KMS("%s: successfully initialized crtc\n", dpu_crtc->name);
+ 	return crtc;
  }
 diff --git a/drivers/gpu/drm/msm/dsi/dsi_manager.c b/drivers/gpu/drm/msm/dsi/dsi_manager.c
 index 531d4ff..a4a87e3 100644
@@ -445,6 +474,34 @@ index a8babf1..d1ace0a 100644
  
  	if (async) {
  		struct msm_pending_timer *timer =
+diff --git a/drivers/gpu/drm/msm/msm_kms.c b/drivers/gpu/drm/msm/msm_kms.c
+index e5d0ea6..d3ec190 100644
+--- a/drivers/gpu/drm/msm/msm_kms.c
++++ b/drivers/gpu/drm/msm/msm_kms.c
+@@ -12,6 +12,7 @@
+ 
+ #include <drm/drm_drv.h>
+ #include <drm/drm_mode_config.h>
++#include <drm/drm_self_refresh_helper.h>
+ #include <drm/drm_vblank.h>
+ #include <drm/clients/drm_client_setup.h>
+ 
+@@ -231,10 +232,15 @@ void msm_drm_kms_uninit(struct device *dev)
+ 	struct msm_drm_private *priv = platform_get_drvdata(pdev);
+ 	struct drm_device *ddev = priv->dev;
+ 	struct msm_kms *kms = priv->kms;
++	struct drm_crtc *crtc;
+ 	int i;
+ 
+ 	BUG_ON(!kms);
+ 
++	/* Stop input and self refresh before tearing down the commit workers. */
++	drm_for_each_crtc(crtc, ddev)
++		drm_self_refresh_helper_cleanup(crtc);
++
+ 	/* We must cancel and cleanup any pending vblank enable/disable
+ 	 * work before msm_irq_uninstall() to avoid work re-enabling an
+ 	 * irq after uninstall has disabled it.
 diff --git a/include/drm/drm_panel.h b/include/drm/drm_panel.h
 index 58113ea..84e62a1 100644
 --- a/include/drm/drm_panel.h
@@ -464,3 +521,14 @@ index 58113ea..84e62a1 100644
  	/**
  	 * @prepared:
  	 *
+diff --git a/include/drm/drm_self_refresh_helper.h b/include/drm/drm_self_refresh_helper.h
+index 95c1901..d06d0b5 100644
+--- a/include/drm/drm_self_refresh_helper.h
++++ b/include/drm/drm_self_refresh_helper.h
+@@ -17,5 +17,6 @@ void drm_self_refresh_helper_update_avg_times(struct drm_atomic_commit *state,
+ 					unsigned int new_self_refresh_mask);
+ 
+ int drm_self_refresh_helper_init(struct drm_crtc *crtc);
++void drm_self_refresh_helper_enable_input(struct drm_crtc *crtc);
+ void drm_self_refresh_helper_cleanup(struct drm_crtc *crtc);
+ #endif
