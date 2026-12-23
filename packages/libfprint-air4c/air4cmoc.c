@@ -28,6 +28,7 @@
 #define FP_COMPONENT "air4cmoc"
 
 #include "drivers_api.h"
+#include "air4c_qsee.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -48,48 +49,7 @@
 #define POLL_US         50000
 #define VERIFY_ATTEMPTS 3
 
-/* Must match drivers/firmware/qcom/air4c_qsee.c */
-struct air4c_qsee_load
-{
-  char     name[32];
-  uint32_t app_id;
-};
-
-struct air4c_qsee_listener
-{
-  uint32_t id;
-  uint32_t size;
-};
-
-struct air4c_qsee_call
-{
-  uint64_t buf;
-  uint32_t len;
-  uint32_t cap;
-  uint64_t lbuf;
-  uint32_t lcap;
-  uint32_t llen;
-  uint32_t lstatus;
-  uint32_t state;
-  uint32_t lid;
-  uint32_t result;
-};
-
-#define AIR4C_QSEE_LOAD   _IOWR (0xA4, 1, struct air4c_qsee_load)
-#define AIR4C_QSEE_LISTEN _IOW (0xA4, 2, struct air4c_qsee_listener)
-#define AIR4C_QSEE_SEND   _IOWR (0xA4, 3, struct air4c_qsee_call)
-#define AIR4C_QSEE_RESUME _IOWR (0xA4, 4, struct air4c_qsee_call)
-
-struct air4c_qsee_wait
-{
-  guint32 timeout_ms;
-  guint32 count;
-};
-
-#define AIR4C_QSEE_IRQ_ARM  _IO (0xA4, 5)
-#define AIR4C_QSEE_IRQ_WAIT _IOWR (0xA4, 6, struct air4c_qsee_wait)
-#define AIR4C_QSEE_IRQ_KICK _IO (0xA4, 7)
-#define IRQ_WAIT_MS         2000  /* the stock HAL refreshes db + f6 every 2 s */
+#define IRQ_WAIT_MS     2000  /* the stock HAL refreshes db + f6 every 2 s */
 
 /* mafp commands */
 enum {

@@ -2,7 +2,7 @@
 pkgname=libfprint-air4c
 _pkgname=libfprint
 pkgver=1.94.100
-pkgrel=1
+pkgrel=2
 pkgdesc='Library for fingerprint readers, with BOOX Note Air 4C support'
 arch=(aarch64)
 url=https://fprint.freedesktop.org
@@ -22,7 +22,8 @@ sha256sums=(18fcee9ffb2adb9ba2ea229850e9266d0bcad2df5fad556beffce6c8ba84f192
 
 prepare() {
 	patch -d $_pkgname -p1 < air4cmoc.patch
-	install -m644 air4cmoc.c -t $_pkgname/libfprint/drivers
+	install -m644 air4cmoc.c "$startdir/../../kernel/sources/include/uapi/linux/air4c_qsee.h" \
+		-t $_pkgname/libfprint/drivers
 }
 
 build() {
