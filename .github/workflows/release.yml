@@ -56,8 +56,10 @@ jobs:
           old=$(sysctl -n "$setting")
           trap 'sudo sysctl "$setting=$old"' EXIT
           sudo sysctl "$setting=0"
+          # Docker's AppArmor profile denies writes under /sys even on tmpfs.
           for mode in user gdm initial-setup; do
-            $run --network none --tmpfs /sys/class --tmpfs /sys/bus air4c test/gnome.sh build/packages "$mode"
+            $run --network none --security-opt apparmor=unconfined --tmpfs /sys/class --tmpfs /sys/bus \
+              air4c test/gnome.sh build/packages "$mode"
           done
       - name: Sign the packages
         run: |

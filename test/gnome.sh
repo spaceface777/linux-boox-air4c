@@ -1,12 +1,13 @@
 #!/bin/bash
 # gnome.sh DIR MODE: starts the real GNOME Shell with the air4c-gnome package
 # from DIR, without a screen. MODE is user, gdm (the login screen) or
-# initial-setup. Run it with --tmpfs /sys/class --tmpfs /sys/bus.
+# initial-setup. See Dockerfile for the container options.
 set -uo pipefail
 export LANG=C.UTF-8 MODE=$2
 
 if [ "$(id -u)" = 0 ]; then
-	pacman -Udd --noconfirm "$1"/air4c-gnome-*.pkg.tar.* > /dev/null || exit 1
+	set -e
+	pacman -Udd --noconfirm "$1"/air4c-gnome-*.pkg.tar.* > /dev/null
 
 	# The tablet's screen settings, for the screen of this test
 	mkdir -p /etc/xdg
