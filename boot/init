@@ -1,6 +1,7 @@
 #!/bin/busybox sh
 # Starts the kernel that lives in the rootfs. If that is not possible, or it
-# failed three times in a row, it opens a root shell on USB instead.
+# failed three times in a row, it opens a root shell on USB instead. Without a
+# computer on USB, it restarts into Android.
 export PATH=/bin:/sbin
 /bin/busybox --install -s /bin
 mount -t devtmpfs dev /dev
@@ -69,7 +70,15 @@ usb_shell() {
 	while :; do
 		setsid sh -c 'exec sh -i < /dev/ttyGS0 > /dev/ttyGS0 2>&1'
 		sleep 1
+	done &
+	alone=0
+	while [ $alone -lt 20 ]; do
+		sleep 1
+		alone=$((alone + 1))
+		! grep -qx configured "/sys/class/udc/$udc/state" || alone=0
 	done
+	rm -f /mnt/boot/tries # the next start may try again
+	sync
 }
 
 boot
