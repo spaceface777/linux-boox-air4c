@@ -568,8 +568,7 @@ static int qg_update_ocv(struct qcom_qg *qg)
 
 static int qg_get_capacity(struct qcom_qg *qg, int *capacity)
 {
-	int temp_decidegc;
-	int cap, ret;
+	int cap;
 
 	if (!qg->batt_info)
 		return -ENODATA;
@@ -586,13 +585,8 @@ static int qg_get_capacity(struct qcom_qg *qg, int *capacity)
 	if (!qg->ocv_uv)
 		return -ENODATA;
 
-	ret = qg_read_temperature(qg, &temp_decidegc);
-	if (ret)
-		temp_decidegc = 250; /* default 25.0 degC */
-
-	/* The OCV tables are indexed by whole degrees Celsius. */
 	cap = power_supply_batinfo_ocv2cap(qg->batt_info, qg->ocv_uv,
-					   temp_decidegc / 10);
+					   qg_table_temp(qg));
 	if (cap < 0)
 		return cap;
 
@@ -643,48 +637,37 @@ static int qg_get_health(struct qcom_qg *qg, int *health)
 		return 0;
 	}
 
-	if (info) {
-		ret = qg_read_temperature(qg, &temp_decidegc);
-
-		/* No thermistor is not a health fault */
-		if (ret && ret != -ENODEV)
-			return ret;
-
-		if (!ret) {
-			/* Unset thresholds stay 0; 0 degC is a valid reading. */
-			if (info->temp_alert_max > 0 &&
-			    temp_decidegc >= info->temp_alert_max) {
-				*health = POWER_SUPPLY_HEALTH_HOT;
-				return 0;
-			}
-			if (info->temp_alert_min > 0 &&
-			    temp_decidegc <= info->temp_alert_min) {
-				*health = POWER_SUPPLY_HEALTH_COLD;
-				return 0;
-			}
-			if (info->temp_max > 0 &&
-			    temp_decidegc >= info->temp_max) {
-				*health = POWER_SUPPLY_HEALTH_WARM;
-				return 0;
-			}
-			if (info->temp_min > 0 &&
-			    temp_decidegc <= info->temp_min) {
-				*health = POWER_SUPPLY_HEALTH_COOL;
-				return 0;
-			}
-		}
-	}
-
 	*health = POWER_SUPPLY_HEALTH_GOOD;
+	if (!info)
+		return 0;
 
-	if (info && qg->vbat_uv) {
-		if (qg->vbat_uv < info->voltage_min_design_uv)
-			*health = POWER_SUPPLY_HEALTH_DEAD;
-		/* CV charging sits slightly above float; as downstream's
-		 * charger, only 40 mV over counts. */
-		else if (qg->vbat_uv >= info->voltage_max_design_uv + 40000)
-			*health = POWER_SUPPLY_HEALTH_OVERVOLTAGE;
+	ret = qg_read_temperature(qg, &temp_decidegc);
+	if (ret && ret != -ENODEV)
+		return ret;
+	if (!ret) {
+		/*
+		 * Limits are in whole degrees. Widen before scaling the
+		 * INT_MIN/INT_MAX defaults for missing limits.
+		 */
+		if (temp_decidegc >= 10LL * info->temp_max)
+			*health = POWER_SUPPLY_HEALTH_HOT;
+		else if (temp_decidegc <= 10LL * info->temp_min)
+			*health = POWER_SUPPLY_HEALTH_COLD;
+		else if (temp_decidegc >= 10LL * info->temp_alert_max)
+			*health = POWER_SUPPLY_HEALTH_WARM;
+		else if (temp_decidegc <= 10LL * info->temp_alert_min)
+			*health = POWER_SUPPLY_HEALTH_COOL;
 	}
+
+	if (*health != POWER_SUPPLY_HEALTH_GOOD || !qg->vbat_uv)
+		return 0;
+
+	/* CV charging sits slightly above float. Allow the same 40 mV as the charger. */
+	if (info->voltage_min_design_uv > 0 && qg->vbat_uv < info->voltage_min_design_uv)
+		*health = POWER_SUPPLY_HEALTH_DEAD;
+	else if (info->voltage_max_design_uv > 0 &&
+		 qg->vbat_uv >= info->voltage_max_design_uv + 40000LL)
+		*health = POWER_SUPPLY_HEALTH_OVERVOLTAGE;
 
 	return 0;
 }
