@@ -24,8 +24,10 @@
 #include <drm/drm_probe_helper.h>
 
 #define REG_FULL_REFRESH	0x01	/* write 0: one flashing refresh */
+#define REG_FAST_WAVEFORM	0x02	/* 4: the vendor's "4T" one, 3 after power-on */
 #define REG_DISPLAY_MODE	0x06	/* 1: refresh on its own when the image changes */
 #define REG_UI_MODE		0x07
+#define REG_DEBOUNCE		0x10	/* 4 after power-on */
 #define REG_PM_STATE		0x20	/* 0: standby */
 
 #define STANDBY_MIN_MS		2000	/* before the supplies may go off */
@@ -140,7 +142,12 @@ static int air4c_enable(struct drm_panel *panel)
 
 	msleep(100);
 	guard(mutex)(&p->lock);
-	ret = i2c_smbus_write_byte_data(p->client, REG_DISPLAY_MODE, 1);
+	/* The vendor's "Speed" mode. Standby puts the first two back. */
+	ret = i2c_smbus_write_byte_data(p->client, REG_FAST_WAVEFORM, 4);
+	if (!ret)
+		ret = i2c_smbus_write_byte_data(p->client, REG_DEBOUNCE, 10);
+	if (!ret)
+		ret = i2c_smbus_write_byte_data(p->client, REG_DISPLAY_MODE, 1);
 	p->video = !ret;
 	return ret;
 }
