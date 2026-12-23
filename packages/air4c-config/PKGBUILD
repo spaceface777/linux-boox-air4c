@@ -11,6 +11,7 @@ source=(air4c-partitions.rules
 	air4c-pen.tablet
 	air4c-refresh.conf
 	air4c-started.service
+	air4c-watchdog.conf
 	air4c-wifi.conf
 	air4c-zram.conf
 	air4c.sudoers
@@ -18,7 +19,7 @@ source=(air4c-partitions.rules
 	polkit-1.pam
 	sudo-air4c.pam
 	zram-generator.conf)
-sha256sums=(SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP)
+sha256sums=(SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP)
 backup=(etc/sudoers.d/air4c etc/pam.d/polkit-1 etc/xdg/monitors.xml)
 
 package() {
@@ -29,6 +30,7 @@ package() {
 	install -Dm644 air4c-pen.tablet -t "$pkgdir/usr/share/libwacom"
 	install -Dm644 air4c-refresh.conf -t "$lib/tmpfiles.d"
 	install -Dm644 air4c-started.service -t "$lib/systemd/system"
+	install -Dm644 air4c-watchdog.conf -t "$lib/systemd/system.conf.d"
 	install -Dm644 air4c-wifi.conf -t "$lib/NetworkManager/conf.d"
 	install -Dm644 air4c-zram.conf "$lib/sysctl.d/90-air4c-zram.conf"
 	install -Dm644 zram-generator.conf -t "$lib/systemd"

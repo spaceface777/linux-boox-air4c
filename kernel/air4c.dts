@@ -271,10 +271,6 @@
 
 /* Not tested on this device yet */
 &soc {
-	watchdog@17c10000 {
-		status = "disabled";
-	};
-
 	timer@17c20000 {
 		status = "disabled";
 	};

@@ -56,6 +56,7 @@ check "updates come from our releases" grep -q "^Server = https://github.com/.*/
 check "list of our packages is not from the build" test ! -e /var/lib/pacman/sync/air4c.db
 check "theme for new users" test -e /etc/skel/.config/gtk-4.0/gtk.css
 check "a hang restarts the tablet" is "$(cat /proc/sys/kernel/{hard,soft}lockup_panic | xargs)" "1 1"
+check "systemd keeps the watchdog running" is "$(systemctl show -p RuntimeWatchdogUSec --value)" 30s
 check "panel goes off while reading" grep -qx 5000 /sys/module/drm_kms_helper/parameters/self_refresh_ms
 echo "info  $(uname -r), $(pacman -Qq | wc -l) packages"
 echo "info  $(free -m | awk '/Mem/{print $3}') MB of memory used"
