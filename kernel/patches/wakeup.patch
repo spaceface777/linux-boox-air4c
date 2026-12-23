@@ -1,0 +1,30 @@
+Power button and cover: also stop a system that is still falling asleep
+
+diff --git a/drivers/input/keyboard/gpio_keys.c b/drivers/input/keyboard/gpio_keys.c
+index 661f2da..dddc708 100644
+--- a/drivers/input/keyboard/gpio_keys.c
++++ b/drivers/input/keyboard/gpio_keys.c
+@@ -418,6 +418,8 @@ static irqreturn_t gpio_keys_gpio_isr(int irq, void *dev_id)
+ 		const struct gpio_keys_button *button = bdata->button;
+ 
+ 		pm_stay_awake(bdata->input->dev.parent);
++		/* Also stop a system that is still falling asleep. */
++		pm_wakeup_hard_event(bdata->input->dev.parent);
+ 		if (bdata->suspended  &&
+ 		    (button->type == 0 || button->type == EV_KEY)) {
+ 			/*
+diff --git a/drivers/input/misc/pm8941-pwrkey.c b/drivers/input/misc/pm8941-pwrkey.c
+index 34b4afb..0891a4c 100644
+--- a/drivers/input/misc/pm8941-pwrkey.c
++++ b/drivers/input/misc/pm8941-pwrkey.c
+@@ -181,6 +181,10 @@ static irqreturn_t pm8941_pwrkey_irq(int irq, void *_data)
+ 	}
+ 	pwrkey->last_status = sts;
+ 
++	/* A press while the system is still falling asleep stops that. */
++	if (sts && device_may_wakeup(pwrkey->dev))
++		pm_wakeup_hard_event(pwrkey->dev);
++
+ 	input_report_key(pwrkey->input, pwrkey->code, sts);
+ 	input_sync(pwrkey->input);
+ 
