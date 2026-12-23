@@ -9,6 +9,12 @@ mount -t proc proc /proc
 mount -t sysfs sys /sys
 exec > /dev/kmsg 2>&1
 
+# If anything hangs from here on, the tablet restarts after half a minute. The
+# next kernel takes the watchdog over as it is, and later systemd.
+dog=/dev/watchdog
+[ -c $dog ] || dog=/dev/null
+exec 3> $dog
+
 # partition NAME: print its device, waiting for the storage to appear
 partition() {
 	for _ in $(seq 50); do
@@ -74,6 +80,7 @@ usb_shell() {
 	alone=0
 	while [ $alone -lt 20 ]; do
 		sleep 1
+		echo >&3
 		alone=$((alone + 1))
 		! grep -qx configured "/sys/class/udc/$udc/state" || alone=0
 	done
