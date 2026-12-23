@@ -81,6 +81,18 @@ white() { # is at least 80% of the screen white, within a few seconds? If not, s
 	done
 	tail -n1 <<< "$why"
 }
+greys() { # FILE: the greys in the middle of the test's grey square, and whether about half of them are white
+	python3 - "$1" <<-EOF
+		import gi, sys
+		gi.require_version('GdkPixbuf', '2.0')
+		from gi.repository import GdkPixbuf
+		p = GdkPixbuf.Pixbuf.new_from_file(sys.argv[1])
+		data, row, step = p.get_pixels(), p.get_rowstride(), p.get_n_channels()
+		k = p.get_width() / 930
+		dots = [data[y * row + x * step] for y in range(int(450 * k), int(750 * k)) for x in range(int(250 * k), int(550 * k))]
+		print(sorted(set(dots)), 0.4 < dots.count(255) / len(dots) < 0.6)
+	EOF
+}
 air4c="Main.extensionManager.lookup('air4c@air4c.local').stateObj"
 
 gnome-shell --headless --virtual-monitor 1860x2480 --unsafe-mode --mode="$MODE" > /tmp/shell.log 2>&1 &
@@ -142,7 +154,7 @@ if [ "$MODE" = user ]; then
 	is "locks" "$(js Main.sessionMode.currentMode)" unlock-dialog
 	is "extensions while locked" "$(running)" "$extensions"
 	is "hides the accessibility icon while locked" "$(js "$icon")" false
-	is "plain colours while locked" "$(js "Main.uiGroup.get_effects().length")" 0
+	is "enhances colours while locked" "$(js "Main.uiGroup.get_effects().length")" 1
 	is "lock screen blur" "$(js "[...Main.screenShield._dialog._backgroundGroup].map(w => w.get_effect('blur').radius).join()")" 8
 	js "Main.screenShield._dialog._ensureAuthPrompt()" > /dev/null
 	sleep 1
@@ -159,19 +171,16 @@ if [ "$MODE" = user ]; then
 	js "globalThis.grey = new imports.gi.St.Widget({style: 'background-color: #808080', x: 200, y: 400, width: 400, height: 400});
 		Main.uiGroup.add_child(grey)" > /dev/null
 	sleep 1
+	js "const {Gio, Shell} = imports.gi;
+		const [view] = global.stage.peek_stage_views(), screen = view.get_framebuffer().get_texture();
+		const file = Gio.File.new_for_path('/tmp/screen.png').replace(null, false, 0, null);
+		Shell.Screenshot.composite_to_stream(screen, 0, 0, screen.get_width(), screen.get_height(), 1,
+			null, 0, 0, 1, file, () => file.close(null))" > /dev/null
 	gdbus call --session -d org.gnome.Shell.Screenshot -o /org/gnome/Shell/Screenshot \
-		-m org.gnome.Shell.Screenshot.Screenshot false false /tmp/grey.png > /dev/null
-	is "greys become black and white dots" "$(python3 - <<-EOF
-		import gi
-		gi.require_version('GdkPixbuf', '2.0')
-		from gi.repository import GdkPixbuf
-		p = GdkPixbuf.Pixbuf.new_from_file('/tmp/grey.png')
-		data, row, step = p.get_pixels(), p.get_rowstride(), p.get_n_channels()
-		k = p.get_width() / 930
-		dots = [data[y * row + x * step] for y in range(int(450 * k), int(750 * k)) for x in range(int(250 * k), int(550 * k))]
-		print(sorted(set(dots)), 0.4 < dots.count(255) / len(dots) < 0.6)
-	EOF
-	)" "[0, 255] True"
+		-m org.gnome.Shell.Screenshot.Screenshot false false /tmp/screenshot.png > /dev/null
+	sleep 2
+	is "greys become black and white dots" "$(greys /tmp/screen.png)" "[0, 255] True"
+	is "screenshots have real greys" "$(greys /tmp/screenshot.png)" "[128] False"
 	js "grey.destroy()" > /dev/null
 	js "Main.extensionManager.disableExtension('air4c@air4c.local')" > /dev/null
 	sleep 1

@@ -2,7 +2,7 @@
 # the Kaleido Paper theme, and default settings
 pkgname=air4c-gnome
 pkgver=1
-pkgrel=5
+pkgrel=6
 pkgdesc='GNOME settings and extensions for the BOOX Note Air 4C'
 arch=(any)
 license=(GPL-2.0-or-later GPL-3.0-or-later Apache-2.0)

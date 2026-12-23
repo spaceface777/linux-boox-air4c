@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import Clutter from 'gi://Clutter';
 import Cogl from 'gi://Cogl';
+import GObject from 'gi://GObject';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 const KEYS = ['black-point', 'white-point', 'gamma', 'contrast', 'saturation'];
@@ -34,24 +35,37 @@ function uniform(key) {
     return `air4c_${key.replace('-', '_')}`;
 }
 
+const PanelEffect = GObject.registerClass(
+class PanelEffect extends Clutter.ShaderEffect {
+    vfunc_get_static_snippet() {
+        return Cogl.Snippet.new(Cogl.SnippetHook.FRAGMENT, DECLARATIONS, CODE);
+    }
+
+    vfunc_paint(node, context, flags) {
+        // Screenshots are drawn somewhere else, and keep the real colours.
+        const target = context.get_framebuffer();
+        if (!global.stage.peek_stage_views().some(view => view.get_framebuffer() === target))
+            flags |= Clutter.EffectPaintFlags.BYPASS_EFFECT;
+        super.vfunc_paint(node, context, flags);
+    }
+});
+
 // More contrast and colour, to make up for the pale colour filter. In its fast
 // mode the panel only shows black and white, and our dots look better than its own.
 export class Colours {
     constructor(_display, settings) {
         this._settings = settings;
         settings.connectObject('changed', () => this._sync(), this);
-        Main.sessionMode.connectObject('updated', () => this._sync(), this);
         this._sync();
     }
 
     _sync() {
-        if (!this._settings.get_boolean('enhance-colours') || Main.sessionMode.isLocked) {
+        if (!this._settings.get_boolean('enhance-colours')) {
             this._remove();
             return;
         }
         if (!this._effect) {
-            this._effect = Clutter.ShaderEffect.new_with_snippet(
-                Cogl.Snippet.new(Cogl.SnippetHook.FRAGMENT, DECLARATIONS, CODE));
+            this._effect = new PanelEffect();
             Main.uiGroup.add_effect(this._effect);
             // Full-screen windows would skip the effect.
             global.compositor.disable_unredirect();
@@ -71,7 +85,6 @@ export class Colours {
     }
 
     destroy() {
-        Main.sessionMode.disconnectObject(this);
         this._settings.disconnectObject(this);
         this._remove();
     }
