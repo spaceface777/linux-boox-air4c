@@ -156,6 +156,23 @@ if [ "$MODE" = user ]; then
 	is "hides the accessibility icon after unlocking" "$(js "$icon")" false
 
 	is "enhances colours" "$(js "Main.uiGroup.get_effects().length")" 1
+	js "globalThis.grey = new imports.gi.St.Widget({style: 'background-color: #808080', x: 200, y: 400, width: 400, height: 400});
+		Main.uiGroup.add_child(grey)" > /dev/null
+	sleep 1
+	gdbus call --session -d org.gnome.Shell.Screenshot -o /org/gnome/Shell/Screenshot \
+		-m org.gnome.Shell.Screenshot.Screenshot false false /tmp/grey.png > /dev/null
+	is "greys become black and white dots" "$(python3 - <<-EOF
+		import gi
+		gi.require_version('GdkPixbuf', '2.0')
+		from gi.repository import GdkPixbuf
+		p = GdkPixbuf.Pixbuf.new_from_file('/tmp/grey.png')
+		data, row, step = p.get_pixels(), p.get_rowstride(), p.get_n_channels()
+		k = p.get_width() / 930
+		dots = [data[y * row + x * step] for y in range(int(450 * k), int(750 * k)) for x in range(int(250 * k), int(550 * k))]
+		print(sorted(set(dots)), 0.4 < dots.count(255) / len(dots) < 0.6)
+	EOF
+	)" "[0, 255] True"
+	js "grey.destroy()" > /dev/null
 	js "Main.extensionManager.disableExtension('air4c@air4c.local')" > /dev/null
 	sleep 1
 	is "can be turned off" "$(js "Main.uiGroup.get_effects().length + ' ' + !!Main.panel.statusArea['air4c-refresh']")" "0 false"

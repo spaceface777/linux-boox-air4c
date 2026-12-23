@@ -16,6 +16,7 @@ const PAGE = [
     ]],
     ['Colours', [
         ['enhance-colours', 'Enhance colours'],
+        ['dither', 'Smooth greys'],
         ['contrast', 'Contrast (%)', 0, 100],
         ['saturation', 'Saturation (%)', 0, 1000],
         ['black-point', 'Black point (%)', 0, 40],

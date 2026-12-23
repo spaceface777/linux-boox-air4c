@@ -7,6 +7,7 @@
     <key name="hide-brightness-popup" type="b"><default>true</default></key>
     <key name="lock-blur" type="i"><range min="0" max="60"/><default>8</default></key>
     <key name="enhance-colours" type="b"><default>true</default></key>
+    <key name="dither" type="b"><default>true</default></key>
     <key name="contrast" type="d"><range min="0" max="100"/><default>100</default></key>
     <key name="saturation" type="d"><range min="0" max="1000"/><default>300</default></key>
     <key name="black-point" type="d"><range min="0" max="40"/><default>5</default></key>

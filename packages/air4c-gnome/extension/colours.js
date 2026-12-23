@@ -7,6 +7,7 @@ const KEYS = ['black-point', 'white-point', 'gamma', 'contrast', 'saturation'];
 
 const DECLARATIONS = `
 ${KEYS.map(key => `uniform float ${uniform(key)};`).join('\n')}
+uniform float air4c_dither;
 
 vec3 air4c_transform(vec3 c) {
     c = clamp((c - air4c_black_point) / max(air4c_white_point - air4c_black_point, 0.001), 0.0, 1.0);
@@ -15,19 +16,26 @@ vec3 air4c_transform(vec3 c) {
     float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
     return clamp(y + (c - y) * air4c_saturation, 0.0, 1.0);
 }
+
+// Interleaved gradient noise: every pixel gets a fixed threshold, so an unchanged picture stays unchanged
+vec3 air4c_dots(vec3 c) {
+    float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    return mix(c, step(vec3(0.03 + 0.94 * noise), c), air4c_dither);
+}
 `;
 
 const CODE = `
 if (cogl_color_out.a > 0.00001)
     cogl_color_out.rgb = cogl_color_out.a *
-        air4c_transform(clamp(cogl_color_out.rgb / cogl_color_out.a, 0.0, 1.0));
+        air4c_dots(air4c_transform(clamp(cogl_color_out.rgb / cogl_color_out.a, 0.0, 1.0)));
 `;
 
 function uniform(key) {
     return `air4c_${key.replace('-', '_')}`;
 }
 
-// More contrast and colour, to make up for the pale colour filter
+// More contrast and colour, to make up for the pale colour filter. In its fast
+// mode the panel only shows black and white, and our dots look better than its own.
 export class Colours {
     constructor(_display, settings) {
         this._settings = settings;
@@ -50,6 +58,7 @@ export class Colours {
         }
         for (const key of KEYS)
             this._effect.set_uniform_float(uniform(key), 1, [this._settings.get_double(key) / 100]);
+        this._effect.set_uniform_float('air4c_dither', 1, [this._settings.get_boolean('dither') ? 1 : 0]);
         this._effect.queue_repaint();
     }
 
