@@ -112,7 +112,7 @@ index c00529b..a6a9f62 100644
  	.atomic_enable = panel_bridge_atomic_enable,
  	.atomic_disable = panel_bridge_atomic_disable,
 diff --git a/drivers/gpu/drm/drm_self_refresh_helper.c b/drivers/gpu/drm/drm_self_refresh_helper.c
-index 37ec7fb..d075d16 100644
+index 37ec7fb..6f0ae4d 100644
 --- a/drivers/gpu/drm/drm_self_refresh_helper.c
 +++ b/drivers/gpu/drm/drm_self_refresh_helper.c
 @@ -8,6 +8,8 @@
@@ -143,17 +143,21 @@ index 37ec7fb..d075d16 100644
  
  	struct mutex avg_mutex;
  	struct ewma_psr_time entry_avg_ms;
-@@ -108,6 +117,9 @@ retry:
+@@ -108,6 +117,13 @@ retry:
  			goto out;
  	}
  
 +	if (!crtc_state->active || !READ_ONCE(self_refresh_ms))
 +		goto out;
 +
++	/* Something changed while this waited for the locks: later, then. */
++	if (delayed_work_pending(&sr_data->entry_work))
++		goto out;
++
  	crtc_state->active = false;
  	crtc_state->self_refresh_active = true;
  
-@@ -130,6 +142,106 @@ out_drop_locks:
+@@ -130,6 +146,106 @@ out_drop_locks:
  	drm_modeset_acquire_fini(&ctx);
  }
  
@@ -260,7 +264,7 @@ index 37ec7fb..d075d16 100644
  /**
   * drm_self_refresh_helper_update_avg_times - Updates a crtc's SR time averages
   * @state: the state which has just been applied to hardware
-@@ -218,6 +330,7 @@ void drm_self_refresh_helper_alter_state(struct drm_atomic_commit *state)
+@@ -218,6 +334,7 @@ void drm_self_refresh_helper_alter_state(struct drm_atomic_commit *state)
  			 ewma_psr_time_read(&sr_data->exit_avg_ms)) * 2;
  		mutex_unlock(&sr_data->avg_mutex);
  
@@ -268,7 +272,7 @@ index 37ec7fb..d075d16 100644
  		mod_delayed_work(system_percpu_wq, &sr_data->entry_work,
  				 msecs_to_jiffies(delay));
  	}
-@@ -244,6 +357,7 @@ int drm_self_refresh_helper_init(struct drm_crtc *crtc)
+@@ -244,6 +361,7 @@ int drm_self_refresh_helper_init(struct drm_crtc *crtc)
  
  	INIT_DELAYED_WORK(&sr_data->entry_work,
  			  drm_self_refresh_helper_entry_work);
@@ -276,7 +280,7 @@ index 37ec7fb..d075d16 100644
  	sr_data->crtc = crtc;
  	mutex_init(&sr_data->avg_mutex);
  	ewma_psr_time_init(&sr_data->entry_avg_ms);
-@@ -258,6 +372,16 @@ int drm_self_refresh_helper_init(struct drm_crtc *crtc)
+@@ -258,6 +376,16 @@ int drm_self_refresh_helper_init(struct drm_crtc *crtc)
  	ewma_psr_time_add(&sr_data->exit_avg_ms, SELF_REFRESH_AVG_SEED_MS);
  
  	crtc->self_refresh_data = sr_data;
@@ -293,7 +297,7 @@ index 37ec7fb..d075d16 100644
  	return 0;
  }
  EXPORT_SYMBOL(drm_self_refresh_helper_init);
-@@ -276,6 +400,10 @@ void drm_self_refresh_helper_cleanup(struct drm_crtc *crtc)
+@@ -276,6 +404,10 @@ void drm_self_refresh_helper_cleanup(struct drm_crtc *crtc)
  
  	crtc->self_refresh_data = NULL;
  
