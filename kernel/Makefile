@@ -29,6 +29,7 @@ install:
 		$(BUILD)/air4c/arch/arm64/boot/dts/qcom/air4c.dtb
 
 $(TREE)/.patched: air4c.dts $(wildcard patches/*) $(shell find sources -type f) | $(TARBALL)
+	echo "$(SHA256)  $(TARBALL)" | sha256sum -c
 	rm -rf $(TREE)
 	mkdir -p $(BUILD)
 	tar -C $(BUILD) -xf $(TARBALL)
@@ -40,7 +41,6 @@ $(TREE)/.patched: air4c.dts $(wildcard patches/*) $(shell find sources -type f) 
 $(TARBALL):
 	mkdir -p $(@D)
 	curl -fL -o $@.tmp https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-$(VERSION).tar.xz
-	echo "$(SHA256)  $@.tmp" | sha256sum -c
 	mv $@.tmp $@
 
 .PHONY: all air4c boot install
