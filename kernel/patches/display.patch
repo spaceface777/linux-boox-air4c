@@ -1,15 +1,16 @@
 Display: E Ink panel driver, its pixel clock, takeover from the bootloader, and no video while idle
 
 diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
-index 77a2d1f..a1693cb 100644
+index 77a2d1f..6f68452 100644
 --- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
 +++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
-@@ -1277,6 +1277,8 @@ static void dpu_crtc_enable(struct drm_crtc *crtc,
+@@ -1277,6 +1277,9 @@ static void dpu_crtc_enable(struct drm_crtc *crtc,
  	old_crtc_state = drm_atomic_get_old_crtc_state(state, crtc);
  
  	pm_runtime_get_sync(crtc->dev->dev);
 +	/* The first picture is coming, see mdss_probe(). */
-+	pm_runtime_allow(crtc->dev->dev->parent);
++	if (_dpu_crtc_get_kms(crtc)->base.eink)
++		pm_runtime_allow(crtc->dev->dev->parent);
  
  	DRM_DEBUG_KMS("crtc%d\n", crtc->base.id);
  
@@ -35,7 +36,7 @@ index 61b22d9..4e55eee 100644
  
  static inline int dpu_encoder_phys_inc_pending(struct dpu_encoder_phys *phys)
 diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c
-index 2ac517d..4d49eb0 100644
+index 2ac517d..5f8a921 100644
 --- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c
 +++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c
 @@ -30,6 +30,53 @@
@@ -92,17 +93,18 @@ index 2ac517d..4d49eb0 100644
  static bool dpu_encoder_phys_vid_is_master(
  		struct dpu_encoder_phys *phys_enc)
  {
-@@ -195,7 +242,8 @@ static u32 programmable_fetch_get_num_lines(
+@@ -195,7 +242,10 @@ static u32 programmable_fetch_get_num_lines(
  			("low vbp+vfp may lead to perf issues in some cases\n");
  		DPU_DEBUG_VIDENC(phys_enc,
  				"less vfp than fetch req, using entire vfp\n");
--		actual_vfp_lines = timing->v_front_porch;
 +		/* Starting right at the end of the active area breaks the video. */
-+		actual_vfp_lines = timing->v_front_porch - 1;
+ 		actual_vfp_lines = timing->v_front_porch;
++		if (phys_enc->dpu_kms->base.eink && actual_vfp_lines)
++			actual_vfp_lines--;
  	} else {
  		DPU_DEBUG_VIDENC(phys_enc, "room in vfp for needed prefetch\n");
  		actual_vfp_lines = needed_vfp_lines;
-@@ -601,6 +649,16 @@ static void dpu_encoder_phys_vid_disable(struct dpu_encoder_phys *phys_enc)
+@@ -601,6 +651,16 @@ static void dpu_encoder_phys_vid_disable(struct dpu_encoder_phys *phys_enc)
  		return;
  	}
  
@@ -119,7 +121,7 @@ index 2ac517d..4d49eb0 100644
  	spin_lock_irqsave(phys_enc->enc_spinlock, lock_flags);
  	phys_enc->hw_intf->ops.enable_timing(phys_enc->hw_intf, 0);
  	if (dpu_encoder_phys_vid_is_master(phys_enc))
-@@ -665,7 +723,15 @@ static void dpu_encoder_phys_vid_handle_post_kickoff(
+@@ -665,7 +725,16 @@ static void dpu_encoder_phys_vid_handle_post_kickoff(
  		phys_enc->hw_intf->ops.enable_timing(phys_enc->hw_intf, 1);
  		spin_unlock_irqrestore(phys_enc->enc_spinlock, lock_flags);
  		phys_enc->enable_state = DPU_ENC_ENABLED;
@@ -130,12 +132,13 @@ index 2ac517d..4d49eb0 100644
 +		phys_enc->idle_stopped = false;
 +		spin_unlock_irqrestore(phys_enc->enc_spinlock, lock_flags);
  	}
-+	mod_delayed_work(system_percpu_wq, &phys_enc->idle_work,
-+			 msecs_to_jiffies(IDLE_STOP_MS));
++	if (phys_enc->dpu_kms->base.eink)
++		mod_delayed_work(system_percpu_wq, &phys_enc->idle_work,
++				 msecs_to_jiffies(IDLE_STOP_MS));
  }
  
  static void dpu_encoder_phys_vid_irq_enable(struct dpu_encoder_phys *phys_enc)
-@@ -781,6 +847,7 @@ struct dpu_encoder_phys *dpu_encoder_phys_vid_init(struct drm_device *dev,
+@@ -781,6 +850,7 @@ struct dpu_encoder_phys *dpu_encoder_phys_vid_init(struct drm_device *dev,
  	dpu_encoder_phys_init(phys_enc, p);
  	mutex_init(&phys_enc->vblank_ctl_lock);
  	phys_enc->vblank_refcount = 0;
@@ -143,114 +146,97 @@ index 2ac517d..4d49eb0 100644
  
  	dpu_encoder_phys_vid_init_ops(&phys_enc->ops);
  	phys_enc->intf_mode = INTF_MODE_VIDEO;
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+index 1b6286d..113a865 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+@@ -1313,6 +1313,7 @@ static int dpu_kms_init(struct drm_device *ddev)
+ 		return ret;
+ 	}
+ 	dpu_kms->dev = ddev;
++	dpu_kms->base.eink = of_machine_is_compatible("onyx,note-air-4c");
+ 
+ 	pm_runtime_enable(&pdev->dev);
+ 	dpu_kms->rpm_enabled = true;
 diff --git a/drivers/gpu/drm/msm/dsi/dsi_host.c b/drivers/gpu/drm/msm/dsi/dsi_host.c
-index 78f0fd2..dce85be 100644
+index 78f0fd2..48fa73a 100644
 --- a/drivers/gpu/drm/msm/dsi/dsi_host.c
 +++ b/drivers/gpu/drm/msm/dsi/dsi_host.c
-@@ -908,6 +908,11 @@ static void dsi_ctrl_enable(struct msm_dsi_host *msm_host,
+@@ -908,6 +908,12 @@ static void dsi_ctrl_enable(struct msm_dsi_host *msm_host,
  	/* allow only ack-err-status to generate interrupt */
  	dsi_write(msm_host, REG_DSI_ERR_INT_MASK0, 0x13ff3fe0);
  
 +	/* The default timeout expires during every frame of the Air 4C. */
-+	dsi_write(msm_host, REG_DSI_HS_TIMER_CTRL,
-+		  DSI_HS_TIMER_CTRL_HS_TX_TO(60000) |
-+		  DSI_HS_TIMER_CTRL_TIMER_RESOLUTION(4));
++	if (of_machine_is_compatible("onyx,note-air-4c"))
++		dsi_write(msm_host, REG_DSI_HS_TIMER_CTRL,
++			  DSI_HS_TIMER_CTRL_HS_TX_TO(60000) |
++			  DSI_HS_TIMER_CTRL_TIMER_RESOLUTION(4));
 +
  	dsi_intr_ctrl(msm_host, DSI_IRQ_MASK_ERROR, 1);
  
  	dsi_write(msm_host, REG_DSI_CLK_CTRL, DSI_CLK_CTRL_ENABLE_CLKS);
 diff --git a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_10nm.c b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_10nm.c
-index 12dac30..1529e7d 100644
+index 12dac30..4a3b5f2 100644
 --- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_10nm.c
 +++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_10nm.c
-@@ -338,6 +338,10 @@ static int dsi_pll_10nm_vco_prepare(struct clk_hw *hw)
+@@ -7,6 +7,7 @@
+ #include <linux/clk.h>
+ #include <linux/clk-provider.h>
+ #include <linux/iopoll.h>
++#include <linux/of.h>
+ 
+ #include "dsi_phy.h"
+ #include "dsi.xml.h"
+@@ -338,6 +339,11 @@ static int dsi_pll_10nm_vco_prepare(struct clk_hw *hw)
  	struct device *dev = &pll_10nm->phy->pdev->dev;
  	int rc;
  
-+	/* The clock framework starts us once at probe, before the PHY has power. */
-+	if (!readl(pll_10nm->phy->base + REG_DSI_10nm_PHY_CMN_CTRL_0))
++	/* The clock framework starts us at probe before the PHY has power. */
++	if (of_machine_is_compatible("onyx,note-air-4c") &&
++	    !readl(pll_10nm->phy->base + REG_DSI_10nm_PHY_CMN_CTRL_0))
 +		return 0;
 +
  	dsi_pll_enable_pll_bias(pll_10nm);
  	if (pll_10nm->slave)
  		dsi_pll_enable_pll_bias(pll_10nm->slave);
-@@ -472,18 +476,19 @@ static void dsi_10nm_pll_save_state(struct msm_dsi_phy *phy)
- 	struct dsi_pll_10nm *pll_10nm = to_pll_10nm(phy->vco_hw);
- 	struct pll_10nm_cached_state *cached = &pll_10nm->cached_state;
- 	void __iomem *phy_base = pll_10nm->phy->base;
--	u32 cmn_clk_cfg0, cmn_clk_cfg1;
-+	u32 cmn_clk_cfg0;
+@@ -484,6 +490,12 @@ static void dsi_10nm_pll_save_state(struct msm_dsi_phy *phy)
  
- 	cached->pll_out_div = readl(pll_10nm->phy->pll_base +
- 			REG_DSI_10nm_PHY_PLL_PLL_OUTDIV_RATE);
- 	cached->pll_out_div &= 0x3;
- 
- 	cmn_clk_cfg0 = readl(phy_base + REG_DSI_10nm_PHY_CMN_CLK_CFG0);
--	cached->bit_clk_div = cmn_clk_cfg0 & 0xf;
--	cached->pix_clk_div = (cmn_clk_cfg0 & 0xf0) >> 4;
-+	/* Both dividers read 0 after a reset, which is not a valid setting. */
-+	cached->bit_clk_div = (cmn_clk_cfg0 & 0xf) ?: 1;
-+	cached->pix_clk_div = ((cmn_clk_cfg0 & 0xf0) >> 4) ?: 1;
- 
--	cmn_clk_cfg1 = readl(phy_base + REG_DSI_10nm_PHY_CMN_CLK_CFG1);
--	cached->pll_mux = cmn_clk_cfg1 & 0x3;
-+	/* The pixel clock always comes from the bit clock / 2, see below. */
-+	cached->pll_mux = 1;
+ 	cmn_clk_cfg1 = readl(phy_base + REG_DSI_10nm_PHY_CMN_CLK_CFG1);
+ 	cached->pll_mux = cmn_clk_cfg1 & 0x3;
++	if (of_machine_is_compatible("onyx,note-air-4c")) {
++		/* Both dividers read 0 after a reset, which is not valid. */
++		cached->bit_clk_div = cached->bit_clk_div ?: 1;
++		cached->pix_clk_div = cached->pix_clk_div ?: 1;
++		cached->pll_mux = 1;
++	}
  
  	DBG("DSI PLL%d outdiv %x bit_clk_div %x pix_clk_div %x pll_mux %x",
  	    pll_10nm->phy->id, cached->pll_out_div, cached->bit_clk_div,
-@@ -572,7 +577,6 @@ static int pll_10nm_register(struct dsi_pll_10nm *pll_10nm, struct clk_hw **prov
- 	};
- 	struct device *dev = &pll_10nm->phy->pdev->dev;
- 	struct clk_hw *hw, *pll_out_div, *pll_bit, *pll_by_2_bit;
--	struct clk_hw *pll_post_out_div, *pclk_mux;
- 	int ret;
+@@ -655,6 +667,10 @@ static int pll_10nm_register(struct dsi_pll_10nm *pll_10nm, struct clk_hw **prov
  
- 	DBG("DSI%d", pll_10nm->phy->id);
-@@ -629,34 +633,15 @@ static int pll_10nm_register(struct dsi_pll_10nm *pll_10nm, struct clk_hw **prov
- 		goto fail;
- 	}
- 
--	snprintf(clk_name, sizeof(clk_name), "dsi%d_pll_post_out_div_clk", pll_10nm->phy->id);
--
--	pll_post_out_div = devm_clk_hw_register_fixed_factor_parent_hw(dev,
--			clk_name, pll_out_div, 0, 1, 4);
--	if (IS_ERR(pll_post_out_div)) {
--		ret = PTR_ERR(pll_post_out_div);
--		goto fail;
--	}
--
--	snprintf(clk_name, sizeof(clk_name), "dsi%d_pclk_mux", pll_10nm->phy->id);
--
--	pclk_mux = devm_clk_hw_register_mux_parent_hws(dev, clk_name,
--			((const struct clk_hw *[]){
--				pll_bit,
--				pll_by_2_bit,
--				pll_out_div,
--				pll_post_out_div,
--			}), 4, 0, pll_10nm->phy->base +
--				REG_DSI_10nm_PHY_CMN_CLK_CFG1, 0, 2, 0, NULL);
--	if (IS_ERR(pclk_mux)) {
--		ret = PTR_ERR(pclk_mux);
--		goto fail;
--	}
--
  	snprintf(clk_name, sizeof(clk_name), "dsi%d_phy_pll_out_dsiclk", pll_10nm->phy->id);
  
--	/* PIX CLK DIV : DIV_CTRL_7_4*/
--	hw = devm_clk_hw_register_divider_parent_hw(dev, clk_name, pclk_mux,
-+	/*
-+	 * PIX CLK DIV : DIV_CTRL_7_4
-+	 *
-+	 * The Air 4C TCON rejects video clocked from the bit clock / 6. Use
-+	 * the bit clock / 2 / 3, as the vendor kernel does.
-+	 */
-+	hw = devm_clk_hw_register_divider_parent_hw(dev, clk_name, pll_by_2_bit,
++	/* The Air 4C needs bit clock / 2 / 3 instead of bit clock / 6. */
++	if (of_machine_is_compatible("onyx,note-air-4c"))
++		pclk_mux = pll_by_2_bit;
++
+ 	/* PIX CLK DIV : DIV_CTRL_7_4*/
+ 	hw = devm_clk_hw_register_divider_parent_hw(dev, clk_name, pclk_mux,
  			0, pll_10nm->phy->base + REG_DSI_10nm_PHY_CMN_CLK_CFG0,
- 			4, 4, CLK_DIVIDER_ONE_BASED, &pll_10nm->postdiv_lock);
- 	if (IS_ERR(hw)) {
+diff --git a/drivers/gpu/drm/msm/msm_kms.h b/drivers/gpu/drm/msm/msm_kms.h
+index f25b31e..68017d4 100644
+--- a/drivers/gpu/drm/msm/msm_kms.h
++++ b/drivers/gpu/drm/msm/msm_kms.h
+@@ -138,6 +138,7 @@ struct msm_drm_thread {
+ struct msm_kms {
+ 	const struct msm_kms_funcs *funcs;
+ 	struct drm_device *dev;
++	bool eink;
+ 
+ 	struct hdmi *hdmi;
+ 
 diff --git a/drivers/gpu/drm/msm/msm_mdss.c b/drivers/gpu/drm/msm/msm_mdss.c
-index 259d362..bdd4458 100644
+index 259d362..3182820 100644
 --- a/drivers/gpu/drm/msm/msm_mdss.c
 +++ b/drivers/gpu/drm/msm/msm_mdss.c
 @@ -7,6 +7,7 @@
@@ -261,7 +247,7 @@ index 259d362..bdd4458 100644
  #include <linux/irq.h>
  #include <linux/irqchip.h>
  #include <linux/irqdesc.h>
-@@ -495,6 +496,12 @@ static int mdss_probe(struct platform_device *pdev)
+@@ -495,6 +496,13 @@ static int mdss_probe(struct platform_device *pdev)
  
  	platform_set_drvdata(pdev, mdss);
  
@@ -269,12 +255,13 @@ index 259d362..bdd4458 100644
 +	 * On the Air 4C, cutting the power before the first picture leaves that
 +	 * picture dark. dpu_crtc_enable() allows it again.
 +	 */
-+	pm_runtime_forbid(dev);
++	if (of_machine_is_compatible("onyx,note-air-4c"))
++		pm_runtime_forbid(dev);
 +
  	/*
  	 * MDP5/DPU based devices don't have a flat hierarchy. There is a top
  	 * level parent: MDSS, and children: MDP5/DPU, DSI, HDMI, eDP etc.
-@@ -586,6 +593,34 @@ static struct platform_driver mdss_platform_driver = {
+@@ -586,6 +594,34 @@ static struct platform_driver mdss_platform_driver = {
  	},
  };
  
