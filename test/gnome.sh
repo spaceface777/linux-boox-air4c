@@ -8,6 +8,12 @@ export LANG=C.UTF-8 MODE=$2
 if [ "$(id -u)" = 0 ]; then
 	pacman -Udd --noconfirm "$1"/air4c-gnome-*.pkg.tar.* > /dev/null || exit 1
 
+	# The tablet's screen settings, for the screen of this test
+	mkdir -p /etc/xdg
+	bsdtar -xOf "$1"/air4c-config-*.pkg.tar.* etc/xdg/monitors.xml | sed 's/DSI-1/Meta-0/
+		s/<vendor>unknown/<vendor>MetaVendor/; s/<product>unknown/<product>MetaVirtualMonitor/
+		s/<serial>unknown/<serial>0x00/; s/38.000/60.000/' > /etc/xdg/monitors.xml
+
 	# Pretend to have the tablet's lights and E Ink controller.
 	mount -t tmpfs none /sys/class
 	mount -t tmpfs none /sys/bus
@@ -84,6 +90,7 @@ for _ in $(seq 30); do
 done
 
 is "is running" "$(js Main.sessionMode.currentMode)" "$MODE"
+is "screen is at 200%" "$(js "global.display.get_monitor_scale(0)")" 2
 case $MODE in
 user) extensions="true true true" features=6 ;;
 gdm) extensions="true false false" features=4 ;;
@@ -109,6 +116,26 @@ if [ "$MODE" = user ]; then
 	sleep 1
 	is "the button refreshes" "$(cat /sys/bus/i2c/drivers/air4c-tcon/1-0034/refresh)" 1
 	is "animations are off" "$(gsettings get org.gnome.desktop.interface enable-animations)" false
+
+	js "globalThis.finger = global.stage.context.get_backend().get_default_seat().create_virtual_device(
+		imports.gi.Clutter.InputDeviceType.TOUCHSCREEN_DEVICE)" > /dev/null
+	for y in 600 600 10 10; do # on the desktop, then on the top bar
+		js "finger.notify_touch_down(imports.gi.GLib.get_monotonic_time(), 0, 150, $y)" > /dev/null
+		js "finger.notify_touch_up(imports.gi.GLib.get_monotonic_time(), 0)" > /dev/null
+	done
+	sleep 2
+	is "tapping twice does not lock" "$(js Main.sessionMode.currentMode)" user
+	js "import('resource:///org/gnome/shell/ui/modalDialog.js').then(({ModalDialog}) => {
+		globalThis.dialog = new ModalDialog();
+		const entry = new imports.gi.St.PasswordEntry({can_focus: true});
+		dialog.contentLayout.add_child(entry);
+		dialog.setInitialKeyFocus(entry);
+		dialog.open();
+	})" > /dev/null
+	sleep 2
+	is "keyboard for passwords in dialogs" "$(js "Main.keyboard.visible")" true
+	js "dialog.close()" > /dev/null
+	sleep 1
 
 	js "Main.screenShield.lock(false)" > /dev/null
 	sleep 3
