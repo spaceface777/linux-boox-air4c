@@ -53,7 +53,7 @@ static struct {
 	struct mutex lock;	/* app and buffers, not the interrupt */
 	struct qcom_tzmem_pool *pool;
 	void *buf, *lbuf;
-	u32 lsize, app_id;
+	u32 lsize, app_id, cap;
 	bool loaded, pending;
 
 	int irq;
@@ -194,7 +194,7 @@ static int finish_call(struct qcom_scm_res *res, struct air4c_qsee_call *call)
 	if (res->result[0] == RESULT_SUCCESS) {
 		call->state = 0;
 		return copy_to_user(u64_to_user_ptr(call->buf), fp.buf,
-				    min(call->cap, SEND_MAX)) ? -EFAULT : 0;
+				    min(call->cap, fp.cap)) ? -EFAULT : 0;
 	}
 	if (res->result[0] == RESULT_INCOMPLETE && res->result[1] == TYPE_LISTENER) {
 		fp.pending = true;
@@ -216,6 +216,7 @@ static int send(struct air4c_qsee_call *call)
 		return -EBUSY;
 	if (call->len > call->cap || call->cap > SEND_MAX || call->cap < 8)
 		return -EINVAL;
+	fp.cap = call->cap;
 	memset(fp.buf, 0, call->cap);
 	if (copy_from_user(fp.buf, u64_to_user_ptr(call->buf), call->len))
 		return -EFAULT;
