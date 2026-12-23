@@ -109,6 +109,16 @@ static int air4c_power_on(struct air4c *p)
 	return ret;
 }
 
+/*
+ * Standby and power-off need seconds. They run in the background, so that the
+ * screen can come back at once. The image stays all the time.
+ */
+static void air4c_next_step(struct air4c *p, unsigned int ms)
+{
+	p->off_at = jiffies + msecs_to_jiffies(ms);
+	queue_delayed_work(system_freezable_wq, &p->off_work, msecs_to_jiffies(ms));
+}
+
 static int air4c_prepare(struct drm_panel *panel)
 {
 	struct air4c *p = to_air4c(panel);
@@ -131,7 +141,9 @@ static int air4c_prepare(struct drm_panel *panel)
 	ret = pinctrl_select_state(p->pinctrl, p->receiver);
 	if (ret)
 		goto err;
-	gpiod_direction_output(p->panel_reset, 0);
+	ret = gpiod_direction_output(p->panel_reset, 0);
+	if (ret)
+		goto err;
 	msleep(10);
 	gpiod_set_value_cansleep(p->panel_reset, 1);
 	msleep(10);
@@ -139,12 +151,17 @@ static int air4c_prepare(struct drm_panel *panel)
 	msleep(10);
 
 	ret = mipi_dsi_dcs_exit_sleep_mode(p->dsi);
-	if (ret < 0)
+	if (ret < 0) {
+		gpiod_set_value_cansleep(p->panel_reset, 1);
 		goto err;
+	}
 	msleep(255);
 	return 0;
 err:
+	/* DRM skips unprepare when prepare fails. */
 	p->wanted = false;
+	if (p->powered)
+		air4c_next_step(p, STANDBY_DELAY_MS);
 	dev_err(panel->dev, "TCON did not start: %d\n", ret);
 	return ret;
 }
@@ -156,6 +173,8 @@ static int air4c_enable(struct drm_panel *panel)
 
 	msleep(100);
 	guard(mutex)(&p->lock);
+	if (!p->wanted)
+		return -EHOSTDOWN;
 	/* The vendor's "Speed" mode. Standby puts the first two back. */
 	ret = i2c_smbus_write_byte_data(p->client, REG_FAST_WAVEFORM, 4);
 	if (!ret)
@@ -177,16 +196,6 @@ static int air4c_disable(struct drm_panel *panel)
 	mipi_dsi_dcs_enter_sleep_mode(p->dsi);
 	msleep(150);
 	return 0;
-}
-
-/*
- * Standby and power-off need seconds. They run in the background, so that the
- * screen can come back at once. The image stays all the time.
- */
-static void air4c_next_step(struct air4c *p, unsigned int ms)
-{
-	p->off_at = jiffies + msecs_to_jiffies(ms);
-	queue_delayed_work(system_freezable_wq, &p->off_work, msecs_to_jiffies(ms));
 }
 
 static int air4c_unprepare(struct drm_panel *panel)
