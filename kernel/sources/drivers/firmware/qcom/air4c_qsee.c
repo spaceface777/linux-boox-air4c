@@ -32,6 +32,7 @@
 #define MAX_SEGS	32
 #define SEND_MAX	SZ_128K
 #define LISTENER_MAX	SZ_64K
+#define MAX_REJECTIONS	32
 #define WAIT_MAX_MS	10000
 
 /* TrustZone calls: owner, service, command */
@@ -53,7 +54,7 @@ static struct {
 	struct mutex lock;	/* app and buffers, not the interrupt */
 	struct qcom_tzmem_pool *pool;
 	void *buf, *lbuf;
-	u32 lsize, app_id, cap;
+	u32 lsize, app_id, cap, listener;
 	bool loaded, pending;
 
 	int irq;
@@ -175,29 +176,44 @@ static int listen(const struct air4c_qsee_listener *l)
 	return ret;
 }
 
-/* Hand the outcome of a call to userspace: an answer or a file request. */
-static int finish_call(struct qcom_scm_res *res, struct air4c_qsee_call *call)
+/* Reject unsupported services, or all services when closing the device.
+ * Keep the outstanding request on error so shutdown can retry it.
+ */
+static int reject_requests(struct qcom_scm_res *res, bool closing)
 {
-	fp.pending = false;
+	int i, ret;
 
-	/* Requests for services we do not have fail, and the app goes on. */
-	while (res->result[0] == RESULT_INCOMPLETE && res->result[1] == TYPE_LISTENER &&
-	       (!fp.lbuf || res->result[2] != LISTENER)) {
-		int ret = listener_respond(res->result[2], RESULT_FAILURE, res);
-
+	for (i = 0; res->result[0] == RESULT_INCOMPLETE &&
+	     res->result[1] == TYPE_LISTENER; i++) {
+		fp.pending = true;
+		fp.listener = res->result[2];
+		if (!closing && fp.lbuf && fp.listener == LISTENER)
+			return 0;
+		if (i == MAX_REJECTIONS)
+			return -ELOOP;
+		ret = listener_respond(fp.listener, RESULT_FAILURE, res);
 		if (ret)
 			return ret;
 		cond_resched();
 	}
+	fp.pending = false;
+	return 0;
+}
 
+/* Hand the outcome of a call to userspace: an answer or a file request. */
+static int finish_call(struct qcom_scm_res *res, struct air4c_qsee_call *call)
+{
+	int ret = reject_requests(res, false);
+
+	if (ret)
+		return ret;
 	call->result = res->result[0];
 	if (res->result[0] == RESULT_SUCCESS) {
 		call->state = 0;
 		return copy_to_user(u64_to_user_ptr(call->buf), fp.buf,
 				    min(call->cap, fp.cap)) ? -EFAULT : 0;
 	}
-	if (res->result[0] == RESULT_INCOMPLETE && res->result[1] == TYPE_LISTENER) {
-		fp.pending = true;
+	if (fp.pending) {
 		call->state = 1;
 		call->lid = LISTENER;
 		return copy_to_user(u64_to_user_ptr(call->lbuf), fp.lbuf,
@@ -234,7 +250,7 @@ static int resume_call(struct air4c_qsee_call *call)
 	struct qcom_scm_res res = {};
 	int ret;
 
-	if (!fp.pending || call->llen > fp.lsize)
+	if (!fp.pending || !fp.lbuf || fp.listener != LISTENER || call->llen > fp.lsize)
 		return -EINVAL;
 	if (copy_from_user(fp.lbuf, u64_to_user_ptr(call->lbuf), call->llen))
 		return -EFAULT;
@@ -326,6 +342,43 @@ static long air4c_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 	return ret;
 }
 
+/* Only open and release own the device exclusively. Never free memory
+ * still shared with TrustZone. Retry a failed close on the next open.
+ */
+static int close_app(void)
+{
+	int ret;
+
+	if (fp.pending) {
+		struct qcom_scm_res res = {
+			.result = { RESULT_INCOMPLETE, TYPE_LISTENER, fp.listener },
+		};
+
+		ret = reject_requests(&res, true);
+		if (ret)
+			return ret;
+	}
+	if (fp.lbuf) {
+		ret = tz_simple(SVC_LISTENER, LISTENER_UNREGISTER, QCOM_SCM_ARGS(1),
+				(u64[]){ LISTENER }, NULL);
+		if (ret)
+			return ret;
+		qcom_tzmem_free(fp.lbuf);
+		fp.lbuf = NULL;
+	}
+	if (fp.loaded) {
+		ret = tz_simple(SVC_APP, APP_SHUTDOWN, QCOM_SCM_ARGS(1),
+				(u64[]){ fp.app_id }, NULL);
+		if (ret)
+			return ret;
+		fp.loaded = false;
+	}
+	qcom_tzmem_free(fp.buf);
+	fp.buf = NULL;
+	qcom_tzmem_pool_free(fp.pool);
+	return 0;
+}
+
 static int air4c_open(struct inode *inode, struct file *f)
 {
 	struct qcom_tzmem_pool_config cfg = {
@@ -336,6 +389,11 @@ static int air4c_open(struct inode *inode, struct file *f)
 
 	if (atomic_cmpxchg(&fp.open, 0, 1))
 		return -EBUSY;
+	if (fp.buf) {
+		ret = close_app();
+		if (ret)
+			goto err;
+	}
 	fp.pool = qcom_tzmem_pool_new(&cfg);
 	if (IS_ERR(fp.pool)) {
 		ret = PTR_ERR(fp.pool);
@@ -353,37 +411,20 @@ static int air4c_open(struct inode *inode, struct file *f)
 err_pool:
 	qcom_tzmem_pool_free(fp.pool);
 err:
-	atomic_set(&fp.open, 0);
+	atomic_set_release(&fp.open, 0);
 	return ret;
 }
 
 static int air4c_release(struct inode *inode, struct file *f)
 {
-	struct qcom_scm_res res = {};
+	int ret;
 
 	disable_irq(fp.irq);
-	mutex_lock(&fp.lock);
-	/* Fail open file requests until the app has nothing left to do. */
-	while (fp.pending) {
-		fp.pending = !listener_respond(LISTENER, RESULT_FAILURE, &res) &&
-			     res.result[0] == RESULT_INCOMPLETE;
-		cond_resched();
-	}
-	if (fp.lbuf) {
-		tz_simple(SVC_LISTENER, LISTENER_UNREGISTER, QCOM_SCM_ARGS(1),
-			  (u64[]){ LISTENER }, NULL);
-		qcom_tzmem_free(fp.lbuf);
-		fp.lbuf = NULL;
-	}
-	if (fp.loaded)
-		tz_simple(SVC_APP, APP_SHUTDOWN, QCOM_SCM_ARGS(1),
-			  (u64[]){ fp.app_id }, NULL);
-	fp.loaded = false;
-	qcom_tzmem_free(fp.buf);
-	qcom_tzmem_pool_free(fp.pool);
-	mutex_unlock(&fp.lock);
-	atomic_set(&fp.open, 0);
-	return 0;
+	ret = close_app();
+	if (ret)
+		pr_err_ratelimited("air4c-qsee: app shutdown failed: %d\n", ret);
+	atomic_set_release(&fp.open, 0);
+	return ret;
 }
 
 static const struct file_operations air4c_fops = {
