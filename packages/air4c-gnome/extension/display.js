@@ -6,6 +6,7 @@ import * as Signals from 'resource:///org/gnome/shell/misc/signals.js';
 const NAME = 'org.gnome.Mutter.DisplayConfig';
 const PATH = '/org/gnome/Mutter/DisplayConfig';
 const PROPERTIES = 'org.freedesktop.DBus.Properties';
+const POWER_SAVE_ON = 0;
 const POWER_SAVE_OFF = 3;
 
 // Tells whether the screen is on, with a "changed" signal. Mutter only shares
@@ -26,9 +27,17 @@ export class Display extends Signals.EventEmitter {
             });
     }
 
+    turnOn() {
+        this._set(POWER_SAVE_ON);
+    }
+
     turnOff() {
+        this._set(POWER_SAVE_OFF);
+    }
+
+    _set(mode) {
         Gio.DBus.session.call(NAME, PATH, PROPERTIES, 'Set',
-            new GLib.Variant('(ssv)', [NAME, 'PowerSaveMode', new GLib.Variant('i', POWER_SAVE_OFF)]),
+            new GLib.Variant('(ssv)', [NAME, 'PowerSaveMode', new GLib.Variant('i', mode)]),
             null, Gio.DBusCallFlags.NONE, -1, null, null);
     }
 

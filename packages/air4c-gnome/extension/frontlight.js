@@ -53,19 +53,30 @@ export class Frontlight {
 
         display.connectObject('changed', () => this._displayChanged(), this);
         if (!Main.sessionMode.isGreeter) {
-            Main.screenShield.connectObject('locked-changed',
-                () => this._hold(Main.screenShield.locked), this);
+            Main.screenShield.connectObject(
+                'locked-changed', () => this._hold(Main.screenShield.locked),
+                'wake-up-screen', () => this._wake(), this);
         }
     }
 
-    // Locked: off at once, and until the screen has been off and on again.
+    // Locked: off at once, and until somebody wakes the screen.
     _hold(held) {
         this._held = held;
         this._wasOff = !this._display.on;
         this._sync();
     }
 
+    // The panel needs a moment, but still shows the lock screen: light it now.
+    _wake() {
+        this._held = false;
+        this._waking = true;
+        this._warm.forget();
+        this._white.forget();
+        this._mix(this._position);
+    }
+
     _displayChanged() {
+        this._waking = false;
         if (!this._display.on)
             this._wasOff = true;
         else if (this._wasOff)
@@ -74,7 +85,7 @@ export class Frontlight {
     }
 
     _mix(position) {
-        if (this._held || !this._display.on)
+        if (this._held || !(this._display.on || this._waking))
             position = 0;
         this._warm.set(position);
         this._white.set(2 * position - 1);

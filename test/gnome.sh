@@ -110,7 +110,9 @@ grey_square() { # show a grey square, and take a picture of the screen itself an
 }
 refreshes() { stat -c %s /sys/bus/i2c/drivers/air4c-tcon/1-0034/refresh; } # how many so far
 quality() { tail -c1 /sys/bus/i2c/drivers/air4c-tcon/1-0034/quality; } # the last order to the panel
+sleeps() { grep -c ' Suspend ' /tmp/logind.log; } # how often the login manager was asked
 air4c="Main.extensionManager.lookup('air4c@air4c.local').stateObj"
+screen="$air4c._display.on" light="$air4c._features[0]._warm._level > 0"
 
 gnome-shell --headless --virtual-monitor 1860x2480 --unsafe-mode --mode="$MODE" > /tmp/shell.log 2>&1 &
 for _ in $(seq 30); do
@@ -190,6 +192,40 @@ if [ "$MODE" = user ]; then
 	is "unlocks" "$(js Main.sessionMode.currentMode)" user
 	is "desktop is drawn fast again" "$(quality)" 0
 	is "hides the accessibility icon after unlocking" "$(js "$icon")" false
+
+	# The power button (GNOME's settings daemon, which grabs it, is not here) and the cover
+	js "globalThis.button = global.display.grab_accelerator('XF86PowerOff', 0)" > /dev/null
+	power="Main.shellDBusService._emitAcceleratorActivated(button, null, 0)"
+	close="global.backend.emit('lid-is-closed-changed', true)" open="global.backend.emit('lid-is-closed-changed', false)"
+	for by in button cover; do
+		[ $by = button ] && off=$power on=$power || { off=$close on=$open; }
+		js "$off" > /dev/null
+		sleep .3
+		is "$by: the screen is on until the lock screen is drawn" "$(js "$screen")" true
+		sleep 1.5
+		is "$by: locks" "$(js Main.screenShield.locked)" true
+		is "$by: turns the screen off" "$(js "$screen")" false
+		is "$by: does not fade to black" "$(js "Main.screenShield._shortLightbox.opacity")" 0
+		is "$by: turns the light on at once" "$(js "$on; $light")" true
+		sleep .5
+		is "$by: turns the screen on" "$(js "$screen")" true
+		js "Main.screenShield.deactivate(false)" > /dev/null
+		sleep 2
+	done
+	js "$power" > /dev/null
+	js "Main.screenShield.deactivate(false)" > /dev/null
+	sleep 2
+	is "is not dark after unlocking" "$(js "[$screen, Main.screenShield.locked].join()")" true,false
+	is "the login manager leaves the cover to us" \
+		"$(grep -c 'Inhibit "handle-lid-switch" "GNOME Shell"' /tmp/logind.log)" 1
+	js "$power" > /dev/null
+	sleep 27
+	is "does not sleep at once" "$(sleeps)" 0
+	sleep 6
+	is "sleeps after half a minute" "$(sleeps)" 1
+	js "Main.screenShield._wakeUpScreen()" > /dev/null
+	js "Main.screenShield.deactivate(false)" > /dev/null
+	sleep 2
 
 	is "enhances colours" "$(js "Main.uiGroup.get_effects().length")" 1
 	grey_square
