@@ -15,9 +15,7 @@ source=(http://firmware-us.boox.com/0cd82055053aa6787b5375757889e36e/update.upx
 	https://github.com/ssut/payload-dumper-go/releases/download/$_dumper/payload-dumper-go_${_dumper}_linux_arm64.tar.gz
 	https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20261124/ath10k/WCN3990/hw1.0/qcm2290/firmware-5.bin
 	wifi-board.py)
-# BOOX publishes the MD5 sum of its update.
-md5sums=(0cd82055053aa6787b5375757889e36e SKIP SKIP SKIP SKIP)
-sha256sums=(SKIP
+sha256sums=(707aee450892e275a7356cfe0f08d0e734419a51790886a801e09af5f1433c89
 	508341f087e1b47226bf69a1a64f167e8898858ae7dd3496e8303323c3feca7c
 	5743a39b48d0c4dab948ad6e5d9ff275e649528e5dfd2b7db4b6893093b70f6c
 	80daf4f3a89e6ea8222e45387bb362c854fcd30c02e9da59ca723b39b269cdd2
