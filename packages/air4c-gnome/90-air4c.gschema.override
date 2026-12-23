@@ -32,6 +32,7 @@ orientation-lock=true
 
 # Tabula is the keyboard, so TouchUp leaves GNOME's own alone
 [org.gnome.shell.extensions.touchup]
+double-tap-to-sleep-enabled=false
 navigation-bar-enabled=false
 navigation-bar-gestures-reserve-space=false
 overview-background-gestures-enabled=false
