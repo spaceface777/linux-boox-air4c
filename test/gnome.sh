@@ -24,6 +24,7 @@ if [ "$(id -u)" = 0 ]; then
 	done
 	mkdir -p /sys/bus/i2c/drivers/air4c-tcon/1-0034
 	install -m666 /dev/null /sys/bus/i2c/drivers/air4c-tcon/1-0034/refresh
+	install -m666 /dev/null /sys/bus/i2c/drivers/air4c-tcon/1-0034/quality
 
 	# And a login manager and GDM, which the lock screen needs.
 	mkdir -p /etc/dbus-1 /run/dbus
@@ -93,6 +94,22 @@ greys() { # FILE: the greys in the middle of the test's grey square, and whether
 		print(sorted(set(dots)), 0.4 < dots.count(255) / len(dots) < 0.6)
 	EOF
 }
+grey_square() { # show a grey square, and take a picture of the screen itself and a screenshot
+	js "globalThis.grey = new imports.gi.St.Widget({style: 'background-color: #808080', x: 200, y: 400, width: 400, height: 400});
+		Main.uiGroup.add_child(grey)" > /dev/null
+	sleep 1
+	js "const {Gio, Shell} = imports.gi;
+		const [view] = global.stage.peek_stage_views(), screen = view.get_framebuffer().get_texture();
+		const file = Gio.File.new_for_path('/tmp/screen.png').replace(null, false, 0, null);
+		Shell.Screenshot.composite_to_stream(screen, 0, 0, screen.get_width(), screen.get_height(), 1,
+			null, 0, 0, 1, file, () => file.close(null))" > /dev/null
+	gdbus call --session -d org.gnome.Shell.Screenshot -o /org/gnome/Shell/Screenshot \
+		-m org.gnome.Shell.Screenshot.Screenshot false false /tmp/screenshot.png > /dev/null
+	sleep 2
+	js "grey.destroy()" > /dev/null
+}
+refreshes() { stat -c %s /sys/bus/i2c/drivers/air4c-tcon/1-0034/refresh; } # how many so far
+quality() { tail -c1 /sys/bus/i2c/drivers/air4c-tcon/1-0034/quality; } # the last order to the panel
 air4c="Main.extensionManager.lookup('air4c@air4c.local').stateObj"
 
 gnome-shell --headless --virtual-monitor 1860x2480 --unsafe-mode --mode="$MODE" > /tmp/shell.log 2>&1 &
@@ -104,9 +121,9 @@ done
 is "is running" "$(js Main.sessionMode.currentMode)" "$MODE"
 is "screen is at 200%" "$(js "global.display.get_monitor_scale(0)")" 2
 case $MODE in
-user) extensions="true true true" features=6 ;;
-gdm) extensions="true false false" features=4 ;;
-initial-setup) extensions="true false false" features=6 ;;
+user) extensions="true true true" features=7 ;;
+gdm) extensions="true false false" features=5 ;;
+initial-setup) extensions="true false false" features=7 ;;
 esac
 for _ in $(seq 15); do
 	[ "$(running)" != "$extensions" ] || break
@@ -122,11 +139,13 @@ is "hides the accessibility icon" "$(js "$icon")" false
 
 js "Main.overview.hide()" > /dev/null
 is "screen is white" "$(white)" yes
+is "refreshes once at the start" "$(refreshes)" 1
 
 if [ "$MODE" = user ]; then
+	before=$(refreshes)
 	js "Main.panel.statusArea['air4c-refresh'].get_first_child().emit('clicked', 1)" > /dev/null
 	sleep 1
-	is "the button refreshes" "$(cat /sys/bus/i2c/drivers/air4c-tcon/1-0034/refresh)" 1
+	is "the button refreshes" "$(refreshes)" $((before + 1))
 	is "animations are off" "$(gsettings get org.gnome.desktop.interface enable-animations)" false
 
 	js "globalThis.finger = global.stage.context.get_backend().get_default_seat().create_virtual_device(
@@ -149,6 +168,7 @@ if [ "$MODE" = user ]; then
 	js "dialog.close()" > /dev/null
 	sleep 1
 
+	is "desktop is drawn fast" "$(quality)" 0
 	js "Main.screenShield.lock(false)" > /dev/null
 	sleep 3
 	is "locks" "$(js Main.sessionMode.currentMode)" unlock-dialog
@@ -162,26 +182,19 @@ if [ "$MODE" = user ]; then
 		"$(js "Main.screenShield._dialog._authPrompt.contains(global.stage.key_focus)")" false
 	js "Main.screenShield._wakeUpScreen()" > /dev/null
 	is "lock screen is white" "$(white)" yes
+	grey_square
+	is "lock screen is drawn in 16 shades" "$(quality)" 1
+	is "lock screen has no dots" "$(greys /tmp/screen.png)" "[128] False"
 	js "Main.screenShield.deactivate(false)" > /dev/null
 	sleep 2
 	is "unlocks" "$(js Main.sessionMode.currentMode)" user
+	is "desktop is drawn fast again" "$(quality)" 0
 	is "hides the accessibility icon after unlocking" "$(js "$icon")" false
 
 	is "enhances colours" "$(js "Main.uiGroup.get_effects().length")" 1
-	js "globalThis.grey = new imports.gi.St.Widget({style: 'background-color: #808080', x: 200, y: 400, width: 400, height: 400});
-		Main.uiGroup.add_child(grey)" > /dev/null
-	sleep 1
-	js "const {Gio, Shell} = imports.gi;
-		const [view] = global.stage.peek_stage_views(), screen = view.get_framebuffer().get_texture();
-		const file = Gio.File.new_for_path('/tmp/screen.png').replace(null, false, 0, null);
-		Shell.Screenshot.composite_to_stream(screen, 0, 0, screen.get_width(), screen.get_height(), 1,
-			null, 0, 0, 1, file, () => file.close(null))" > /dev/null
-	gdbus call --session -d org.gnome.Shell.Screenshot -o /org/gnome/Shell/Screenshot \
-		-m org.gnome.Shell.Screenshot.Screenshot false false /tmp/screenshot.png > /dev/null
-	sleep 2
+	grey_square
 	is "greys become black and white dots" "$(greys /tmp/screen.png)" "[0, 255] True"
 	is "screenshots have real greys" "$(greys /tmp/screenshot.png)" "[128] False"
-	js "grey.destroy()" > /dev/null
 	js "Main.extensionManager.disableExtension('air4c@air4c.local')" > /dev/null
 	sleep 1
 	is "can be turned off" "$(js "Main.uiGroup.get_effects().length + ' ' + !!Main.panel.statusArea['air4c-refresh']")" "0 false"

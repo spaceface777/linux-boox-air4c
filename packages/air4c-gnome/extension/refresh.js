@@ -1,31 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 
-const DRIVER = '/sys/bus/i2c/drivers/air4c-tcon';
+import {PanelFile} from './panel.js';
+
 const REFRESH_TIME = 1000;
+const START = 1000;
 const RETRY = 500;
 const TRIES = 6;
-
-function findFile() {
-    const driver = Gio.File.new_for_path(DRIVER);
-    for (const info of driver.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null)) {
-        const file = driver.get_child(info.get_name()).get_child('refresh');
-        if (file.query_exists(null))
-            return file;
-    }
-    throw new Error('no E Ink controller');
-}
 
 // Full refreshes, which clear the ghosts of earlier images
 export class Refresh {
     constructor(display, settings) {
         this._display = display;
         this._settings = settings;
-        this._file = findFile();
+        this._file = new PanelFile('refresh');
         this._last = 0;
 
         const onDisplayChange = delay => {
@@ -51,6 +42,10 @@ export class Refresh {
 
         settings.connectObject('changed::show-refresh-button', () => this._syncButton(), this);
         this._syncButton();
+
+        // The panel still shows what was there before GNOME, like the logo of
+        // the bootloader, and the controller does not know about it.
+        this.request(START);
     }
 
     // Replaces a refresh that has not started yet
@@ -63,9 +58,7 @@ export class Refresh {
             if (!this._display.on)
                 return;
             try {
-                const stream = this._file.append_to(Gio.FileCreateFlags.NONE, null);
-                stream.write_all(new TextEncoder().encode('1'), null);
-                stream.close(null);
+                this._file.write('1');
                 this._last = GLib.get_monotonic_time() / 1000;
             } catch (e) {
                 // After a wake-up the controller needs a moment.

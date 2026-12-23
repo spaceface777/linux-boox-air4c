@@ -56,6 +56,7 @@ export class Colours {
     constructor(_display, settings) {
         this._settings = settings;
         settings.connectObject('changed', () => this._sync(), this);
+        Main.screenShield.connectObject('locked-changed', () => this._sync(), this);
         this._sync();
     }
 
@@ -72,7 +73,9 @@ export class Colours {
         }
         for (const key of KEYS)
             this._effect.set_uniform_float(uniform(key), 1, [this._settings.get_double(key) / 100]);
-        this._effect.set_uniform_float('air4c_dither', 1, [this._settings.get_boolean('dither') ? 1 : 0]);
+        // The lock screen has real shades, see shades.js.
+        const dots = this._settings.get_boolean('dither') && !Main.screenShield.locked;
+        this._effect.set_uniform_float('air4c_dither', 1, [dots ? 1 : 0]);
         this._effect.queue_repaint();
     }
 
@@ -85,6 +88,7 @@ export class Colours {
     }
 
     destroy() {
+        Main.screenShield.disconnectObject(this);
         this._settings.disconnectObject(this);
         this._remove();
     }

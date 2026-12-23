@@ -26,7 +26,7 @@
 #define REG_FULL_REFRESH	0x01	/* write 0: one flashing refresh */
 #define REG_FAST_WAVEFORM	0x02	/* 4: the vendor's "4T" one, 3 after power-on */
 #define REG_DISPLAY_MODE	0x06	/* 1: refresh on its own when the image changes */
-#define REG_UI_MODE		0x07
+#define REG_UI_MODE			0x07	/* 0x15: draw the changes in 16 shades */
 #define REG_DEBOUNCE		0x10	/* 4 after power-on */
 #define REG_PM_STATE		0x20	/* 0: standby */
 
@@ -45,6 +45,7 @@ struct air4c {
 	struct mutex lock;	/* the state below */
 	bool powered;
 	bool video;
+	bool quality;
 	unsigned long standby_since;
 };
 
@@ -147,7 +148,7 @@ static int air4c_enable(struct drm_panel *panel)
 	if (!ret)
 		ret = i2c_smbus_write_byte_data(p->client, REG_DEBOUNCE, 10);
 	if (!ret)
-		ret = i2c_smbus_write_byte_data(p->client, REG_DISPLAY_MODE, 1);
+		ret = i2c_smbus_write_byte_data(p->client, REG_DISPLAY_MODE, !p->quality);
 	p->video = !ret;
 	return ret;
 }
@@ -225,8 +226,34 @@ static ssize_t refresh_store(struct device *dev, struct device_attribute *attr,
 }
 static DEVICE_ATTR_WO(refresh);
 
+/*
+ * 1: draw what has changed in 16 shades. It is slow and needs another 1 after
+ * every change. 0: back to following the video in the fast mode.
+ */
+static ssize_t quality_store(struct device *dev, struct device_attribute *attr,
+			     const char *buf, size_t count)
+{
+	struct air4c *p = dev_get_drvdata(dev);
+	bool on;
+	int ret;
+
+	ret = kstrtobool(buf, &on);
+	if (ret)
+		return ret;
+	guard(mutex)(&p->lock);
+	p->quality = on;
+	if (!p->video)
+		return on ? -EHOSTDOWN : count;
+	ret = i2c_smbus_write_byte_data(p->client, REG_DISPLAY_MODE, !on);
+	if (!ret && on)
+		ret = i2c_smbus_write_byte_data(p->client, REG_UI_MODE, 0x15);
+	return ret ?: count;
+}
+static DEVICE_ATTR_WO(quality);
+
 static struct attribute *air4c_attrs[] = {
 	&dev_attr_refresh.attr,
+	&dev_attr_quality.attr,
 	NULL,
 };
 ATTRIBUTE_GROUPS(air4c);
