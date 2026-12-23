@@ -1,5 +1,18 @@
 Display: E Ink panel driver, its pixel clock, takeover from the bootloader, and no video while idle
 
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+index 77a2d1f..a1693cb 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+@@ -1277,6 +1277,8 @@ static void dpu_crtc_enable(struct drm_crtc *crtc,
+ 	old_crtc_state = drm_atomic_get_old_crtc_state(state, crtc);
+ 
+ 	pm_runtime_get_sync(crtc->dev->dev);
++	/* The first picture is coming, see mdss_probe(). */
++	pm_runtime_allow(crtc->dev->dev->parent);
+ 
+ 	DRM_DEBUG_KMS("crtc%d\n", crtc->base.id);
+ 
 diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys.h
 index 61b22d9..4e55eee 100644
 --- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys.h
@@ -217,7 +230,7 @@ index 12dac30..1529e7d 100644
  			4, 4, CLK_DIVIDER_ONE_BASED, &pll_10nm->postdiv_lock);
  	if (IS_ERR(hw)) {
 diff --git a/drivers/gpu/drm/msm/msm_mdss.c b/drivers/gpu/drm/msm/msm_mdss.c
-index 259d362..e63f3e2 100644
+index 259d362..bcc1774 100644
 --- a/drivers/gpu/drm/msm/msm_mdss.c
 +++ b/drivers/gpu/drm/msm/msm_mdss.c
 @@ -10,6 +10,7 @@
@@ -310,6 +323,19 @@ index 259d362..e63f3e2 100644
  	irq = platform_get_irq(pdev, 0);
  	if (irq < 0)
  		return ERR_PTR(irq);
+@@ -495,6 +549,12 @@ static int mdss_probe(struct platform_device *pdev)
+ 
+ 	platform_set_drvdata(pdev, mdss);
+ 
++	/*
++	 * On the Air 4C, cutting the power before the first picture leaves that
++	 * picture dark. dpu_crtc_enable() allows it again.
++	 */
++	pm_runtime_forbid(dev);
++
+ 	/*
+ 	 * MDP5/DPU based devices don't have a flat hierarchy. There is a top
+ 	 * level parent: MDSS, and children: MDP5/DPU, DSI, HDMI, eDP etc.
 diff --git a/drivers/gpu/drm/panel/Kconfig b/drivers/gpu/drm/panel/Kconfig
 index 7a520b4..8b57403 100644
 --- a/drivers/gpu/drm/panel/Kconfig
