@@ -1,11 +1,12 @@
 [Unit]
 Description=Make this tablet's own pacman keyring
-ConditionPathExists=!/etc/pacman.d/gnupg/trustdb.gpg
+ConditionPathExists=!/etc/pacman.d/gnupg/.populated
 
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/pacman-key --init
 ExecStart=/usr/bin/pacman-key --populate
+ExecStart=/usr/bin/touch /etc/pacman.d/gnupg/.populated
 
 [Install]
 WantedBy=multi-user.target
