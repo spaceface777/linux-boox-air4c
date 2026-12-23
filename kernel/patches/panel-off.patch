@@ -324,10 +324,30 @@ index 37ec7fb..b4cb49b 100644
  }
  EXPORT_SYMBOL(drm_self_refresh_helper_cleanup);
 diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
-index 6f68452..41ae7c9 100644
+index 6f68452..d5d0c4d 100644
 --- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
 +++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
-@@ -1939,6 +1939,9 @@ struct drm_crtc *dpu_crtc_init(struct drm_device *dev, struct drm_plane *plane,
+@@ -967,11 +967,14 @@ static void dpu_crtc_atomic_flush(struct drm_crtc *crtc,
+ 		return;
+ 	}
+ 
+-	WARN_ON(dpu_crtc->event);
+-	spin_lock_irqsave(&dev->event_lock, flags);
+-	dpu_crtc->event = crtc->state->event;
+-	crtc->state->event = NULL;
+-	spin_unlock_irqrestore(&dev->event_lock, flags);
++	/* Signal the page flip only for the new picture. */
++	if (!priv->kms->replay[drm_crtc_index(crtc)]) {
++		WARN_ON(dpu_crtc->event);
++		spin_lock_irqsave(&dev->event_lock, flags);
++		dpu_crtc->event = crtc->state->event;
++		crtc->state->event = NULL;
++		spin_unlock_irqrestore(&dev->event_lock, flags);
++	}
+ 
+ 	/*
+ 	 * If no mixers has been allocated in dpu_crtc_atomic_check(),
+@@ -1939,6 +1942,9 @@ struct drm_crtc *dpu_crtc_init(struct drm_device *dev, struct drm_plane *plane,
  		return ERR_PTR(ret);
  	}
  
@@ -337,6 +357,59 @@ index 6f68452..41ae7c9 100644
  	DRM_DEBUG_KMS("%s: successfully initialized crtc\n", dpu_crtc->name);
  	return crtc;
  }
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c
+index 1a471cd..00ed558 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c
+@@ -1534,13 +1534,13 @@ static void dpu_plane_sspp_update_pipe(struct drm_plane *plane,
+ }
+ 
+ static void dpu_plane_sspp_atomic_update(struct drm_plane *plane,
+-					 struct drm_plane_state *new_state)
++					 struct drm_framebuffer *fb)
+ {
+ 	struct dpu_plane *pdpu = to_dpu_plane(plane);
+ 	struct drm_plane_state *state = plane->state;
+ 	struct dpu_plane_state *pstate = to_dpu_plane_state(state);
+ 	struct drm_crtc *crtc = state->crtc;
+-	struct drm_framebuffer *fb = state->fb;
++	struct dpu_hw_fmt_layout layout = pstate->layout;
+ 	bool is_rt_pipe;
+ 	const struct msm_format *fmt =
+ 		msm_framebuffer_format(fb);
+@@ -1552,7 +1552,8 @@ static void dpu_plane_sspp_atomic_update(struct drm_plane *plane,
+ 	pstate->needs_qos_remap |= (is_rt_pipe != pdpu->is_rt_pipe);
+ 	pdpu->is_rt_pipe = is_rt_pipe;
+ 
+-	dpu_format_populate_addrs(new_state->fb, &pstate->layout);
++	/* Replay addresses belong to this scanout only. */
++	dpu_format_populate_addrs(fb, &layout);
+ 
+ 	DPU_DEBUG_PLANE(pdpu, "FB[%u] " DRM_RECT_FP_FMT "->crtc%u " DRM_RECT_FMT
+ 			", %p4cc ubwc %d\n", fb->base.id, DRM_RECT_FP_ARG(&state->src),
+@@ -1565,7 +1566,7 @@ static void dpu_plane_sspp_atomic_update(struct drm_plane *plane,
+ 		dpu_plane_sspp_update_pipe(plane, &pstate->pipe[i],
+ 					   &pstate->pipe_cfg[i], fmt,
+ 					   drm_mode_vrefresh(&crtc->mode),
+-					   &pstate->layout);
++					   &layout);
+ 	}
+ 
+ 	if (pstate->needs_qos_remap)
+@@ -1630,7 +1631,12 @@ static void dpu_plane_atomic_update(struct drm_plane *plane,
+ 	if (!new_state->visible) {
+ 		_dpu_plane_atomic_disable(plane);
+ 	} else {
+-		dpu_plane_sspp_atomic_update(plane, new_state);
++		struct msm_kms *kms = &_dpu_plane_get_kms(plane)->base;
++		struct drm_framebuffer *fb = new_state->fb;
++
++		if (kms->replay[drm_crtc_index(new_state->crtc)])
++			fb = drm_atomic_get_old_plane_state(state, plane)->fb;
++		dpu_plane_sspp_atomic_update(plane, fb);
+ 	}
+ }
+ 
 diff --git a/drivers/gpu/drm/msm/dsi/dsi_manager.c b/drivers/gpu/drm/msm/dsi/dsi_manager.c
 index 531d4ff..a4a87e3 100644
 --- a/drivers/gpu/drm/msm/dsi/dsi_manager.c
@@ -359,7 +432,7 @@ index 531d4ff..a4a87e3 100644
  	 * Do nothing with the host if it is slave-DSI in case of bonded DSI.
  	 * It is safe to call dsi_mgr_phy_disable() here because a single PHY
 diff --git a/drivers/gpu/drm/msm/msm_atomic.c b/drivers/gpu/drm/msm/msm_atomic.c
-index a8babf1..d1ace0a 100644
+index a8babf1..9adee64 100644
 --- a/drivers/gpu/drm/msm/msm_atomic.c
 +++ b/drivers/gpu/drm/msm/msm_atomic.c
 @@ -4,7 +4,10 @@
@@ -373,35 +446,32 @@ index a8babf1..d1ace0a 100644
  #include <drm/drm_vblank.h>
  
  #include "msm_atomic_trace.h"
-@@ -210,6 +213,80 @@ int msm_atomic_check(struct drm_device *dev, struct drm_atomic_commit *state)
+@@ -210,6 +213,76 @@ int msm_atomic_check(struct drm_device *dev, struct drm_atomic_commit *state)
  	return drm_atomic_helper_check(dev, state);
  }
  
-+/* Can the new picture simply be swapped for the last one? */
-+static bool same_layout(struct drm_plane_state *a, struct drm_plane_state *b)
++/* Only the scanout addresses may differ. Never replay a partial frame. */
++static bool can_replay(struct drm_atomic_commit *state, struct drm_crtc *crtc)
 +{
-+	return a->fb && b->fb && a->fb->format == b->fb->format &&
-+	       a->fb->modifier == b->fb->modifier &&
-+	       a->fb->width == b->fb->width && a->fb->height == b->fb->height &&
-+	       a->fb->pitches[0] == b->fb->pitches[0] &&
-+	       a->rotation == b->rotation && drm_rect_equals(&a->src, &b->src) &&
-+	       drm_rect_equals(&a->dst, &b->dst);
-+}
-+
-+static bool swap_pictures(struct drm_atomic_commit *state)
-+{
-+	struct drm_plane_state *old, *new;
++	struct drm_plane_state *a, *b;
 +	struct drm_plane *plane;
-+	bool found = false;
++	u32 mask = 0;
 +	int i;
 +
-+	for_each_oldnew_plane_in_state(state, plane, old, new, i) {
-+		if (same_layout(old, new)) {
-+			swap(old->fb, new->fb);
-+			found = true;
-+		}
++	for_each_oldnew_plane_in_state(state, plane, a, b, i) {
++		if (a->crtc != crtc || b->crtc != crtc || !a->fb || !b->fb ||
++		    a->fb->format != b->fb->format || a->fb->modifier != b->fb->modifier ||
++		    a->fb->width != b->fb->width || a->fb->height != b->fb->height ||
++		    memcmp(a->fb->pitches, b->fb->pitches, sizeof(a->fb->pitches)) ||
++		    a->rotation != b->rotation || a->visible != b->visible ||
++		    a->alpha != b->alpha || a->pixel_blend_mode != b->pixel_blend_mode ||
++		    a->normalized_zpos != b->normalized_zpos ||
++		    a->color_encoding != b->color_encoding || a->color_range != b->color_range ||
++		    !drm_rect_equals(&a->src, &b->src) || !drm_rect_equals(&a->dst, &b->dst))
++			return false;
++		mask |= drm_plane_mask(plane);
 +	}
-+	return found;
++	return mask && mask == drm_atomic_get_new_crtc_state(state, crtc)->plane_mask;
 +}
 +
 +static unsigned int last_picture_ms = 150;
@@ -419,42 +489,41 @@ index a8babf1..d1ace0a 100644
 +	struct msm_drm_private *priv = state->dev->dev_private;
 +	struct msm_kms *kms = priv->kms;
 +	struct drm_crtc_state *old, *new;
-+	struct drm_pending_vblank_event *event;
++	unsigned int delay = READ_ONCE(last_picture_ms);
 +	struct drm_crtc *crtc;
 +
 +	/* There is only one display. */
-+	if (!last_picture_ms || hweight32(crtc_mask) != 1)
++	if (!kms->eink || !delay || hweight32(crtc_mask) != 1)
 +		return false;
 +	crtc = drm_crtc_from_index(state->dev, __ffs(crtc_mask));
 +	old = drm_atomic_get_old_crtc_state(state, crtc);
 +	new = drm_atomic_get_new_crtc_state(state, crtc);
-+	if (old->active || !new->active || !swap_pictures(state))
++	if (old->active || !new->active || old->plane_mask != new->plane_mask ||
++	    !drm_mode_equal(&old->mode, &new->mode) || new->color_mgmt_changed ||
++	    !can_replay(state, crtc))
 +		return false;
 +
-+	/* This one is for the new picture. */
-+	event = new->event;
-+	new->event = NULL;
-+
++	/* Keep the published plane states intact, even during the first flush. */
++	kms->replay[drm_crtc_index(crtc)] = true;
 +	drm_atomic_helper_commit_planes(state->dev, state, 0);
++	kms->replay[drm_crtc_index(crtc)] = false;
 +	drm_atomic_helper_commit_modeset_enables(state->dev, state);
 +	vblank_get(kms, crtc_mask);
 +	kms->funcs->flush_commit(kms, crtc_mask);
 +	unlock_crtcs(kms, crtc_mask);
 +	kms->funcs->wait_flush(kms, crtc_mask);
 +	vblank_put(kms, crtc_mask);
-+	msleep(last_picture_ms);
++	msleep(delay);
 +	lock_crtcs(kms, crtc_mask);
 +	kms->funcs->complete_commit(kms, crtc_mask);
 +
-+	swap_pictures(state);
-+	new->event = event;
 +	return true;
 +}
 +
  void msm_atomic_commit_tail(struct drm_atomic_commit *state)
  {
  	struct drm_device *dev = state->dev;
-@@ -218,6 +295,7 @@ void msm_atomic_commit_tail(struct drm_atomic_commit *state)
+@@ -218,6 +291,7 @@ void msm_atomic_commit_tail(struct drm_atomic_commit *state)
  	struct drm_crtc *async_crtc = NULL;
  	unsigned crtc_mask = get_crtc_mask(state);
  	bool async = can_do_async(state, &async_crtc);
@@ -462,7 +531,7 @@ index a8babf1..d1ace0a 100644
  
  	trace_msm_atomic_commit_tail_start(async, crtc_mask);
  
-@@ -245,8 +323,10 @@ void msm_atomic_commit_tail(struct drm_atomic_commit *state)
+@@ -245,8 +319,10 @@ void msm_atomic_commit_tail(struct drm_atomic_commit *state)
  	 * Push atomic updates down to hardware:
  	 */
  	drm_atomic_helper_commit_modeset_disables(dev, state);
@@ -502,6 +571,18 @@ index e5d0ea6..d3ec190 100644
  	/* We must cancel and cleanup any pending vblank enable/disable
  	 * work before msm_irq_uninstall() to avoid work re-enabling an
  	 * irq after uninstall has disabled it.
+diff --git a/drivers/gpu/drm/msm/msm_kms.h b/drivers/gpu/drm/msm/msm_kms.h
+index 68017d4..9dacd43 100644
+--- a/drivers/gpu/drm/msm/msm_kms.h
++++ b/drivers/gpu/drm/msm/msm_kms.h
+@@ -166,6 +166,7 @@ struct msm_kms {
+ 	 * from the crtc's pending_timer close to end of the frame:
+ 	 */
+ 	struct mutex commit_lock[MAX_CRTCS];
++	bool replay[MAX_CRTCS];	/* protected by the corresponding commit_lock */
+ 	unsigned pending_crtc_mask;
+ 	struct msm_pending_timer pending_timers[MAX_CRTCS];
+ 
 diff --git a/include/drm/drm_panel.h b/include/drm/drm_panel.h
 index 58113ea..84e62a1 100644
 --- a/include/drm/drm_panel.h
