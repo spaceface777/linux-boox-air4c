@@ -35,10 +35,10 @@ index 61b22d9..4e55eee 100644
  
  static inline int dpu_encoder_phys_inc_pending(struct dpu_encoder_phys *phys)
 diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c
-index 2ac517d..403b7dd 100644
+index 2ac517d..4d49eb0 100644
 --- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c
 +++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c
-@@ -30,6 +30,35 @@
+@@ -30,6 +30,53 @@
  #define to_dpu_encoder_phys_vid(x) \
  	container_of(x, struct dpu_encoder_phys_vid, base)
  
@@ -71,10 +71,28 @@ index 2ac517d..403b7dd 100644
 +	spin_unlock_irqrestore(phys_enc->enc_spinlock, lock_flags);
 +}
 +
++/*
++ * The stream only stops at the end of its frame. Starting it again before that
++ * breaks the DSI link, and the panel can then stay frozen.
++ */
++static void dpu_encoder_phys_vid_wait_stopped(struct dpu_encoder_phys *phys_enc)
++{
++	struct dpu_hw_intf_status status;
++	int i;
++
++	for (i = 0; i < 50; i++) {
++		phys_enc->hw_intf->ops.get_status(phys_enc->hw_intf, &status);
++		if (!status.is_en)
++			return;
++		usleep_range(1000, 1100);
++	}
++	DPU_ERROR_VIDENC(phys_enc, "the idle video did not stop\n");
++}
++
  static bool dpu_encoder_phys_vid_is_master(
  		struct dpu_encoder_phys *phys_enc)
  {
-@@ -195,7 +224,8 @@ static u32 programmable_fetch_get_num_lines(
+@@ -195,7 +242,8 @@ static u32 programmable_fetch_get_num_lines(
  			("low vbp+vfp may lead to perf issues in some cases\n");
  		DPU_DEBUG_VIDENC(phys_enc,
  				"less vfp than fetch req, using entire vfp\n");
@@ -84,13 +102,14 @@ index 2ac517d..403b7dd 100644
  	} else {
  		DPU_DEBUG_VIDENC(phys_enc, "room in vfp for needed prefetch\n");
  		actual_vfp_lines = needed_vfp_lines;
-@@ -601,6 +631,15 @@ static void dpu_encoder_phys_vid_disable(struct dpu_encoder_phys *phys_enc)
+@@ -601,6 +649,16 @@ static void dpu_encoder_phys_vid_disable(struct dpu_encoder_phys *phys_enc)
  		return;
  	}
  
 +	cancel_delayed_work_sync(&phys_enc->idle_work);
 +	if (phys_enc->idle_stopped) {
 +		/* No vsync will come to wait for. */
++		dpu_encoder_phys_vid_wait_stopped(phys_enc);
 +		phys_enc->idle_stopped = false;
 +		dpu_encoder_helper_phys_cleanup(phys_enc);
 +		phys_enc->enable_state = DPU_ENC_DISABLED;
@@ -100,11 +119,12 @@ index 2ac517d..403b7dd 100644
  	spin_lock_irqsave(phys_enc->enc_spinlock, lock_flags);
  	phys_enc->hw_intf->ops.enable_timing(phys_enc->hw_intf, 0);
  	if (dpu_encoder_phys_vid_is_master(phys_enc))
-@@ -665,7 +704,14 @@ static void dpu_encoder_phys_vid_handle_post_kickoff(
+@@ -665,7 +723,15 @@ static void dpu_encoder_phys_vid_handle_post_kickoff(
  		phys_enc->hw_intf->ops.enable_timing(phys_enc->hw_intf, 1);
  		spin_unlock_irqrestore(phys_enc->enc_spinlock, lock_flags);
  		phys_enc->enable_state = DPU_ENC_ENABLED;
 +	} else if (phys_enc->idle_stopped) {
++		dpu_encoder_phys_vid_wait_stopped(phys_enc);
 +		spin_lock_irqsave(phys_enc->enc_spinlock, lock_flags);
 +		phys_enc->hw_intf->ops.enable_timing(phys_enc->hw_intf, 1);
 +		phys_enc->idle_stopped = false;
@@ -115,7 +135,7 @@ index 2ac517d..403b7dd 100644
  }
  
  static void dpu_encoder_phys_vid_irq_enable(struct dpu_encoder_phys *phys_enc)
-@@ -781,6 +827,7 @@ struct dpu_encoder_phys *dpu_encoder_phys_vid_init(struct drm_device *dev,
+@@ -781,6 +847,7 @@ struct dpu_encoder_phys *dpu_encoder_phys_vid_init(struct drm_device *dev,
  	dpu_encoder_phys_init(phys_enc, p);
  	mutex_init(&phys_enc->vblank_ctl_lock);
  	phys_enc->vblank_refcount = 0;
