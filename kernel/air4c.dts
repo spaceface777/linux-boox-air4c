@@ -254,6 +254,21 @@
 	reg = <0 0x8b710000 0 0x8000>;
 };
 
+/*
+ * No memory dump after a crash: the bootloader would write it to the partition
+ * that Linux is on.
+ */
+&scm {
+	qcom,dload-mode = <&tcsr 0x13000>;
+};
+
+&soc {
+	tcsr: syscon@1fc0000 {
+		compatible = "qcom,sm6350-tcsr", "syscon";
+		reg = <0 0x1fc0000 0 0x30000>;
+	};
+};
+
 /* Not tested on this device yet */
 &soc {
 	watchdog@17c10000 {
