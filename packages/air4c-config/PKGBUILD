@@ -1,7 +1,7 @@
 # System settings for the tablet
 pkgname=air4c-config
 pkgver=1
-pkgrel=2
+pkgrel=3
 pkgdesc='System settings for the BOOX Note Air 4C'
 arch=(any)
 license=(GPL-2.0-only)
@@ -14,11 +14,12 @@ source=(air4c-partitions.rules
 	air4c-wifi.conf
 	air4c-zram.conf
 	air4c.sudoers
+	monitors.xml
 	polkit-1.pam
 	sudo-air4c.pam
 	zram-generator.conf)
-sha256sums=(SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP)
-backup=(etc/sudoers.d/air4c etc/pam.d/polkit-1)
+sha256sums=(SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP)
+backup=(etc/sudoers.d/air4c etc/pam.d/polkit-1 etc/xdg/monitors.xml)
 
 package() {
 	cd "$srcdir"
@@ -32,6 +33,7 @@ package() {
 	install -Dm644 air4c-zram.conf "$lib/sysctl.d/90-air4c-zram.conf"
 	install -Dm644 zram-generator.conf -t "$lib/systemd"
 	install -Dm644 sudo-air4c.pam "$lib/pam.d/sudo-air4c"
+	install -Dm644 monitors.xml -t "$pkgdir/etc/xdg"
 	install -Dm644 polkit-1.pam "$pkgdir/etc/pam.d/polkit-1"
 	install -dm750 "$pkgdir/etc/sudoers.d"
 	install -m440 air4c.sudoers "$pkgdir/etc/sudoers.d/air4c"
