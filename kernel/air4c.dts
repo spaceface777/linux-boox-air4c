@@ -597,7 +597,12 @@
 
 /* Display and GPU */
 
+/*
+ * The bootloader leaves the display running. Resetting it then hangs the SoC
+ * about once in ten starts.
+ */
 &mdss {
+	/delete-property/ resets;
 	status = "okay";
 };
 
