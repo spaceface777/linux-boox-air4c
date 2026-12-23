@@ -43,17 +43,21 @@ save_modem_data() {
 boot() {
 	mount -t btrfs -o subvol=@ "$(partition rawdump)" /mnt || return
 	cd /mnt/boot || return
-	tries=$(cat tries 2> /dev/null || echo 0)
-	if [ "$tries" -ge 3 ]; then
-		echo "boot: Linux failed to start $tries times"
-		return
+	tries=0
+	if [ -e tries ]; then
+		tries=$(cat tries) || return
+		case $tries in
+			0|1|2) ;;
+			3) echo "boot: Linux failed to start three times"; return ;;
+			*) echo "boot: invalid boot counter"; return ;;
+		esac
 	fi
 	save_modem_data || echo "boot: could not copy the modem data"
 	# QEMU brings its own device tree
 	grep -q onyx /proc/device-tree/compatible && dtb=--dtb=air4c.dtb
 	kexec -c -l Image $dtb --command-line="$(cat cmdline)" || return
 	# The running system deletes this file once it is up.
-	echo $((tries + 1)) > tries
+	echo $((tries + 1)) > tries.new && mv -T tries.new tries || return
 	cd / && umount /mnt && kexec -e
 }
 
