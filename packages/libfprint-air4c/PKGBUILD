@@ -12,15 +12,17 @@ makedepends=(git glib2-devel gobject-introspection meson)
 provides=($_pkgname=$pkgver libfprint-2.so)
 conflicts=($_pkgname)
 source=(git+https://gitlab.freedesktop.org/libfprint/libfprint.git#tag=v$pkgver
+	air4cmoc.c
 	air4cmoc.patch
 	air4c.conf
 	air4c.rules
 	air4c.tmpfiles)
 sha256sums=(18fcee9ffb2adb9ba2ea229850e9266d0bcad2df5fad556beffce6c8ba84f192
-	SKIP SKIP SKIP SKIP)
+	SKIP SKIP SKIP SKIP SKIP)
 
 prepare() {
 	patch -d $_pkgname -p1 < air4cmoc.patch
+	install -m644 air4cmoc.c -t $_pkgname/libfprint/drivers
 }
 
 build() {
