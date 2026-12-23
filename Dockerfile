@@ -1,12 +1,15 @@
 # Arch Linux for the tablet's processor, to build and test the packages:
-#   docker build -t air4c .
+#   docker build -t air4c - < Dockerfile
 #   mkdir -p build/packages build/sources build/test
 #   docker run --rm -v "$PWD:/repo" air4c packages/build.sh
 #   docker run --rm -v "$PWD:/repo" air4c make -C boot
 #   docker run --rm -v "$PWD:/repo" air4c test/packages.sh build/packages
-#   docker run --rm -v "$PWD:/repo" --privileged air4c test/gnome.sh build/packages user
-#   docker run --rm -v "$PWD:/repo" --privileged -v /dev:/dev air4c rootfs/build.sh
-#   docker run --rm -v "$PWD:/repo" --privileged -v /dev:/dev air4c test/rootfs.sh disk
+#   docker run --rm -v "$PWD:/repo" --tmpfs /sys/class --tmpfs /sys/bus air4c test/gnome.sh build/packages user
+# Only the image steps need mounts. Ask the Docker host for a free loop device.
+#   loop=$(docker run --rm --device /dev/loop-control air4c losetup -f | cut -d' ' -f1)
+#   mounts="--cap-add SYS_ADMIN --device /dev/btrfs-control --device /dev/loop-control --device $loop"
+#   docker run --rm -v "$PWD:/repo" $mounts air4c rootfs/build.sh
+#   docker run --rm -v "$PWD:/repo" $mounts air4c test/rootfs.sh disk
 #   docker run --rm -v "$PWD:/repo" air4c test/run.sh unpack
 # And outside of it, with qemu-system-aarch64:
 #   test/run.sh run

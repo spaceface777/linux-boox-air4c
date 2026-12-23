@@ -1,7 +1,7 @@
 #!/bin/bash
 # gnome.sh DIR MODE: starts the real GNOME Shell with the air4c-gnome package
 # from DIR, without a screen. MODE is user, gdm (the login screen) or
-# initial-setup. Run it in the container from ../Dockerfile, with --privileged.
+# initial-setup. Run it with --tmpfs /sys/class --tmpfs /sys/bus.
 set -uo pipefail
 export LANG=C.UTF-8 MODE=$2
 
@@ -15,8 +15,6 @@ if [ "$(id -u)" = 0 ]; then
 		s/<serial>unknown/<serial>0x00/; s/38.000/60.000/' > /etc/xdg/monitors.xml
 
 	# Pretend to have the tablet's lights and E Ink controller.
-	mount -t tmpfs none /sys/class
-	mount -t tmpfs none /sys/bus
 	for light in warm white; do
 		mkdir -p /sys/class/backlight/frontlight-$light
 		echo 255 > /sys/class/backlight/frontlight-$light/max_brightness

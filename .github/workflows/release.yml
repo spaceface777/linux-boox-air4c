@@ -18,7 +18,7 @@ jobs:
       id-token: write # sign it as this workflow
       attestations: write
     env:
-      run: docker run --rm --privileged -e ACCEL -e TIMEOUT -v /dev:/dev -v ${{ github.workspace }}:/repo air4c
+      run: docker run --rm -v ${{ github.workspace }}:/repo:ro -v ${{ github.workspace }}/build:/repo/build
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
@@ -31,21 +31,33 @@ jobs:
       - name: Container
         run: |
           mkdir -p build/{packages,sources,test}
-          docker build -t air4c .
+          docker build -t air4c - < Dockerfile
       - name: Packages
-        run: $run packages/build.sh
+        run: $run air4c packages/build.sh
       - name: Boot kernel
-        run: $run make -j4 -C boot
-      - name: Root file system
-        run: $run rootfs/build.sh
+        run: $run --network none air4c make -j4 -C boot
+      - name: Root file system and test disk
+        run: |
+          sudo modprobe btrfs
+          loop=$(sudo losetup -f)
+          image="$run --cap-add SYS_ADMIN --security-opt apparmor=unconfined --device /dev/btrfs-control --device /dev/loop-control --device $loop"
+          $image air4c rootfs/build.sh
+          $image --network none -e TIMEOUT air4c test/rootfs.sh disk
+        env:
+          TIMEOUT: 3600
 
       - name: Test the packages
-        run: $run test/packages.sh build/packages
+        run: $run --network none air4c test/packages.sh build/packages
       - name: Test GNOME
         run: |
           # GNOME reads and writes pictures in a sandbox, which Ubuntu forbids.
-          sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
-          for mode in user gdm initial-setup; do $run test/gnome.sh build/packages $mode; done
+          setting=kernel.apparmor_restrict_unprivileged_userns
+          old=$(sysctl -n "$setting")
+          trap 'sudo sysctl "$setting=$old"' EXIT
+          sudo sysctl "$setting=0"
+          for mode in user gdm initial-setup; do
+            $run --network none --tmpfs /sys/class --tmpfs /sys/bus air4c test/gnome.sh build/packages "$mode"
+          done
       - name: Sign the packages
         run: |
           mkdir release
@@ -68,10 +80,9 @@ jobs:
       # GitHub's Arm computers have no KVM, so this takes long.
       - name: Test the boot kernel and the root file system
         run: |
-          $run test/run.sh unpack
-          $run test/run.sh run
-          $run test/rootfs.sh disk
-          $run test/rootfs.sh run
+          $run --network none air4c test/run.sh unpack
+          $run --network none -e ACCEL -e TIMEOUT air4c test/run.sh run
+          $run --network none -e ACCEL -e TIMEOUT air4c test/rootfs.sh run
         env:
           ACCEL: -accel tcg -cpu cortex-a76
           TIMEOUT: 3600

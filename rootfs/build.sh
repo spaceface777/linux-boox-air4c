@@ -1,6 +1,6 @@
 #!/bin/bash
 # build.sh: makes build/rootfs.img, using the packages from packages/build.sh.
-# Runs in the container from ../Dockerfile, with --privileged -v /dev:/dev.
+# Runs in the container from ../Dockerfile, with the image mount options.
 set -euo pipefail
 cd "$(dirname "$0")"
 stage=/tmp/stage root=$stage/@ img=../build/rootfs.img
