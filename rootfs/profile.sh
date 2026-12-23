@@ -24,6 +24,7 @@ btrfs -q filesystem resize max $root
 if [ -e "$profile/packages" ]; then
 	mapfile -t packages < <(grep -v -e '^#' -e '^$' "$profile/packages")
 	pacstrap -cG $root "${packages[@]}"
+	rm $root/var/lib/pacman/sync/air4c.db # as in build.sh
 fi
 [ ! -e "$profile/files" ] || cp -r --no-preserve=mode,ownership "$profile/files/." $root
 for part in system home; do

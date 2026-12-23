@@ -28,6 +28,8 @@ arch-chroot $root systemctl enable gdm NetworkManager systemd-timesyncd \
 : > $root/etc/machine-id
 # The clock never starts before this file's date. Keys are refused if it is too early.
 touch $root/usr/lib/clock-epoch
+# Our list of packages is from this build, unsigned. The tablet needs the release's.
+rm $root/var/lib/pacman/sync/air4c.db
 
 # Share equal files. mkfs then writes everything tightly packed and in one piece,
 # with the strongest compression, which reads as fast as the weakest. The tablet

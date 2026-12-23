@@ -49,6 +49,7 @@ check "pacman trusts its packages" wait_for pacman-key --list-keys 9B2C213B21883
 check "pacman trusts our packages" pacman-key --list-keys "linux-boox-air4c packages"
 check "pacman only takes signed packages" grep -qx PackageRequired <(pacman-conf SigLevel)
 check "updates come from our releases" grep -q "^Server = https://github.com/.*/releases/latest/download" <(pacman-conf --repo=air4c)
+check "list of our packages is not from the build" test ! -e /var/lib/pacman/sync/air4c.db
 check "theme for new users" test -e /etc/skel/.config/gtk-4.0/gtk.css
 echo "info  $(uname -r), $(pacman -Qq | wc -l) packages"
 echo "info  $(free -m | awk '/Mem/{print $3}') MB of memory used"
