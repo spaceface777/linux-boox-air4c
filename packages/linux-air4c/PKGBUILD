@@ -1,13 +1,13 @@
 # The kernel from ../../kernel. The boot kernel starts it from /boot.
 pkgname=linux-air4c
 pkgver=7.4
-pkgrel=4
+pkgrel=5
 pkgdesc='Linux for the BOOX Note Air 4C'
 arch=(aarch64)
 url=https://www.kernel.org
 license=(GPL-2.0-only)
 depends=(kmod)
-makedepends=(bc clang lld llvm python)
+makedepends=(bc clang lld llvm python rust rust-bindgen rust-src)
 options=(!debug !strip)
 source=(cmdline)
 sha256sums=(SKIP)

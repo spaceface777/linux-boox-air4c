@@ -27,6 +27,10 @@ check "network is on" systemctl is-active NetworkManager
 check "SSH is off" is "$(systemctl is-enabled sshd)" disabled
 check "boot kernel is told that Linux started" test ! -e /boot/tries
 
+binder() { mkdir /tmp/binder && mount -t binder binder /tmp/binder && test -c /tmp/binder/binder; }
+check "Waydroid: binder" binder
+check "Waydroid: firewall" test -e /proc/net/ip_tables_names
+
 check "Android partitions are read-only" is "$(for p in modemst1 modemst2 fsg; do blockdev --getro /dev/disk/by-partlabel/$p; done | xargs)" "1 1 1"
 check "Android partitions are hidden" grep -q UDISKS_IGNORE=1 <(udevadm info /dev/disk/by-partlabel/modemst1)
 check "our partition is writable" is "$(blockdev --getro /dev/disk/by-partlabel/rawdump)" 0
