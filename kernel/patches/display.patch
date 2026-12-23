@@ -250,100 +250,18 @@ index 12dac30..1529e7d 100644
  			4, 4, CLK_DIVIDER_ONE_BASED, &pll_10nm->postdiv_lock);
  	if (IS_ERR(hw)) {
 diff --git a/drivers/gpu/drm/msm/msm_mdss.c b/drivers/gpu/drm/msm/msm_mdss.c
-index 259d362..bcc1774 100644
+index 259d362..bdd4458 100644
 --- a/drivers/gpu/drm/msm/msm_mdss.c
 +++ b/drivers/gpu/drm/msm/msm_mdss.c
-@@ -10,6 +10,7 @@
+@@ -7,6 +7,7 @@
+ #include <linux/clk.h>
+ #include <linux/delay.h>
+ #include <linux/interconnect.h>
++#include <linux/iopoll.h>
  #include <linux/irq.h>
  #include <linux/irqchip.h>
  #include <linux/irqdesc.h>
-+#include <linux/iopoll.h>
- #include <linux/irqchip/chained_irq.h>
- #include <linux/of_platform.h>
- #include <linux/platform_device.h>
-@@ -378,6 +379,59 @@ static int mdp5_mdss_parse_clock(struct platform_device *pdev, struct clk_bulk_d
- 	return num_clocks;
- }
- 
-+/*
-+ * The bootloader leaves its logo scanning out of DSI. Resetting the display
-+ * block in the middle of that can hang the SoC, so stop the video first.
-+ */
-+#define SM6350_INTF1_TIMING_EN	0xae6b800
-+#define SM6350_INTF1_STATUS	0x26c
-+
-+static int msm_mdss_stop_video(struct msm_mdss *m)
-+{
-+	struct device_node *np;
-+	void __iomem *intf;
-+	struct clk *iface;
-+	u32 active;
-+	int ret;
-+
-+	np = of_get_child_by_name(m->dev->of_node, "display-controller");
-+	iface = of_clk_get_by_name(np, "iface");
-+	of_node_put(np);
-+	if (IS_ERR(iface))
-+		return PTR_ERR(iface);
-+	intf = ioremap(SM6350_INTF1_TIMING_EN, 0x2c0);
-+	if (!intf) {
-+		ret = -ENOMEM;
-+		goto put_clk;
-+	}
-+
-+	icc_set_bw(m->mdp_path[0], 0, Bps_to_icc(MIN_IB_BW));
-+	icc_set_bw(m->reg_bus_path, 0, m->reg_bus_bw);
-+	ret = clk_bulk_prepare_enable(m->num_clocks, m->clocks);
-+	if (ret)
-+		goto drop_bw;
-+	ret = clk_prepare_enable(iface);
-+	if (ret)
-+		goto disable;
-+
-+	writel(0, intf);
-+	ret = readl_poll_timeout(intf + SM6350_INTF1_STATUS, active,
-+				 !(active & BIT(0)), 500, 100000);
-+	if (!ret)
-+		ret = msm_mdss_reset(m->dev);
-+
-+	clk_disable_unprepare(iface);
-+disable:
-+	clk_bulk_disable_unprepare(m->num_clocks, m->clocks);
-+drop_bw:
-+	icc_set_bw(m->reg_bus_path, 0, 0);
-+	icc_set_bw(m->mdp_path[0], 0, 0);
-+	iounmap(intf);
-+put_clk:
-+	clk_put(iface);
-+	return ret;
-+}
-+
- static struct msm_mdss *msm_mdss_init(struct platform_device *pdev, bool is_mdp5)
- {
- 	const struct msm_mdss_data *mdss_data;
-@@ -385,10 +439,6 @@ static struct msm_mdss *msm_mdss_init(struct platform_device *pdev, bool is_mdp5
- 	int ret;
- 	int irq;
- 
--	ret = msm_mdss_reset(&pdev->dev);
--	if (ret)
--		return ERR_PTR(ret);
--
- 	msm_mdss = devm_kzalloc_obj(&pdev->dev, *msm_mdss);
- 	if (!msm_mdss)
- 		return ERR_PTR(-ENOMEM);
-@@ -426,6 +476,10 @@ static struct msm_mdss *msm_mdss_init(struct platform_device *pdev, bool is_mdp5
- 
- 	msm_mdss->dev = &pdev->dev;
- 
-+	ret = msm_mdss_stop_video(msm_mdss);
-+	if (ret)
-+		return ERR_PTR(dev_err_probe(&pdev->dev, ret, "display takeover failed\n"));
-+
- 	irq = platform_get_irq(pdev, 0);
- 	if (irq < 0)
- 		return ERR_PTR(irq);
-@@ -495,6 +549,12 @@ static int mdss_probe(struct platform_device *pdev)
+@@ -495,6 +496,12 @@ static int mdss_probe(struct platform_device *pdev)
  
  	platform_set_drvdata(pdev, mdss);
  
@@ -356,6 +274,41 @@ index 259d362..bcc1774 100644
  	/*
  	 * MDP5/DPU based devices don't have a flat hierarchy. There is a top
  	 * level parent: MDSS, and children: MDP5/DPU, DSI, HDMI, eDP etc.
+@@ -586,6 +593,34 @@ static struct platform_driver mdss_platform_driver = {
+ 	},
+ };
+ 
++/*
++ * The Air 4C's bootloader leaves its logo scanning out of DSI. Stop that
++ * before any driver changes the clocks or the SMMU underneath it. The E Ink
++ * panel keeps the picture.
++ */
++#define SM6350_INTF1_TIMING_EN	0xae6b800
++#define SM6350_INTF1_STATUS	0x26c
++
++static int __init msm_mdss_stop_boot_video(void)
++{
++	void __iomem *intf;
++	u32 active;
++	int ret;
++
++	if (!of_machine_is_compatible("onyx,note-air-4c"))
++		return 0;
++	intf = ioremap(SM6350_INTF1_TIMING_EN, 0x2c0);
++	if (!intf)
++		return -ENOMEM;
++	writel(0, intf);
++	ret = readl_poll_timeout(intf + SM6350_INTF1_STATUS, active,
++				 !(active & BIT(0)), 500, 100000);
++	iounmap(intf);
++	pr_info("msm-mdss: stopped the bootloader's video: %d\n", ret);
++	return ret;
++}
++postcore_initcall(msm_mdss_stop_boot_video);
++
+ void __init msm_mdss_register(void)
+ {
+ 	platform_driver_register(&mdss_platform_driver);
 diff --git a/drivers/gpu/drm/panel/Kconfig b/drivers/gpu/drm/panel/Kconfig
 index 7a520b4..8b57403 100644
 --- a/drivers/gpu/drm/panel/Kconfig
