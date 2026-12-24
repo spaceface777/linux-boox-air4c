@@ -29,7 +29,7 @@ index ccfe384..3518ee7 100644
  				  "driver forgot to call drm_crtc_vblank_off()\n");
  		if (ret == 0)
 diff --git a/drivers/gpu/drm/drm_panel.c b/drivers/gpu/drm/drm_panel.c
-index c00529b..a6a9f62 100644
+index c00529b..05e5e38 100644
 --- a/drivers/gpu/drm/drm_panel.c
 +++ b/drivers/gpu/drm/drm_panel.c
 @@ -122,6 +122,26 @@ static void panel_bridge_detach(struct drm_bridge *bridge)
@@ -111,6 +111,41 @@ index c00529b..a6a9f62 100644
  	.atomic_pre_enable = panel_bridge_atomic_pre_enable,
  	.atomic_enable = panel_bridge_atomic_enable,
  	.atomic_disable = panel_bridge_atomic_disable,
+@@ -231,6 +260,34 @@ static const struct drm_bridge_funcs panel_bridge_bridge_funcs = {
+ 	.debugfs_init = panel_bridge_debugfs_init,
+ };
+ 
++/**
++ * drm_panel_first_picture - tell panels that their first picture is being sent
++ * @state: the commit that has just enabled them
++ */
++void drm_panel_first_picture(struct drm_atomic_commit *state)
++{
++	struct drm_connector_state *conn_state;
++	struct drm_crtc_state *crtc_state;
++	struct drm_connector *connector;
++	int i;
++
++	for_each_new_connector_in_state(state, connector, conn_state, i) {
++		struct drm_panel *panel = NULL;
++
++		if (!conn_state->crtc)
++			continue;
++		crtc_state = drm_atomic_get_new_crtc_state(state, conn_state->crtc);
++		if (!crtc_state->active || !drm_atomic_crtc_needs_modeset(crtc_state))
++			continue;
++		drm_for_each_bridge_in_chain(conn_state->best_encoder, bridge)
++			if (bridge->funcs == &panel_bridge_bridge_funcs)
++				panel = drm_bridge_to_panel(bridge);
++		if (panel && panel->funcs->first_picture)
++			panel->funcs->first_picture(panel, conn_state->crtc);
++	}
++}
++EXPORT_SYMBOL(drm_panel_first_picture);
++
+ /**
+  * drm_bridge_is_panel - Checks if a drm_bridge is a panel_bridge.
+  *
 diff --git a/drivers/gpu/drm/drm_self_refresh_helper.c b/drivers/gpu/drm/drm_self_refresh_helper.c
 index 37ec7fb..b4cb49b 100644
 --- a/drivers/gpu/drm/drm_self_refresh_helper.c
@@ -432,21 +467,19 @@ index 531d4ff..a4a87e3 100644
  	 * Do nothing with the host if it is slave-DSI in case of bonded DSI.
  	 * It is safe to call dsi_mgr_phy_disable() here because a single PHY
 diff --git a/drivers/gpu/drm/msm/msm_atomic.c b/drivers/gpu/drm/msm/msm_atomic.c
-index a8babf1..9adee64 100644
+index a8babf1..b47374e 100644
 --- a/drivers/gpu/drm/msm/msm_atomic.c
 +++ b/drivers/gpu/drm/msm/msm_atomic.c
-@@ -4,7 +4,10 @@
-  * Author: Rob Clark <robdclark@gmail.com>
+@@ -5,6 +5,8 @@
   */
  
-+#include <linux/delay.h>
-+
  #include <drm/drm_atomic_uapi.h>
 +#include <drm/drm_framebuffer.h>
++#include <drm/drm_panel.h>
  #include <drm/drm_vblank.h>
  
  #include "msm_atomic_trace.h"
-@@ -210,6 +213,76 @@ int msm_atomic_check(struct drm_device *dev, struct drm_atomic_commit *state)
+@@ -210,6 +212,71 @@ int msm_atomic_check(struct drm_device *dev, struct drm_atomic_commit *state)
  	return drm_atomic_helper_check(dev, state);
  }
  
@@ -474,10 +507,6 @@ index a8babf1..9adee64 100644
 +	return mask && mask == drm_atomic_get_new_crtc_state(state, crtc)->plane_mask;
 +}
 +
-+static unsigned int last_picture_ms = 150;
-+module_param(last_picture_ms, uint, 0644);
-+MODULE_PARM_DESC(last_picture_ms, "How long to show the last picture again after power-on");
-+
 +/*
 + * E Ink keeps its image while everything is off, but its controller forgets
 + * it. The controller takes the first picture for the one on the panel, and then
@@ -489,11 +518,10 @@ index a8babf1..9adee64 100644
 +	struct msm_drm_private *priv = state->dev->dev_private;
 +	struct msm_kms *kms = priv->kms;
 +	struct drm_crtc_state *old, *new;
-+	unsigned int delay = READ_ONCE(last_picture_ms);
 +	struct drm_crtc *crtc;
 +
 +	/* There is only one display. */
-+	if (!kms->eink || !delay || hweight32(crtc_mask) != 1)
++	if (!kms->eink || hweight32(crtc_mask) != 1)
 +		return false;
 +	crtc = drm_crtc_from_index(state->dev, __ffs(crtc_mask));
 +	old = drm_atomic_get_old_crtc_state(state, crtc);
@@ -512,8 +540,8 @@ index a8babf1..9adee64 100644
 +	kms->funcs->flush_commit(kms, crtc_mask);
 +	unlock_crtcs(kms, crtc_mask);
 +	kms->funcs->wait_flush(kms, crtc_mask);
++	drm_panel_first_picture(state);
 +	vblank_put(kms, crtc_mask);
-+	msleep(delay);
 +	lock_crtcs(kms, crtc_mask);
 +	kms->funcs->complete_commit(kms, crtc_mask);
 +
@@ -523,7 +551,7 @@ index a8babf1..9adee64 100644
  void msm_atomic_commit_tail(struct drm_atomic_commit *state)
  {
  	struct drm_device *dev = state->dev;
-@@ -218,6 +291,7 @@ void msm_atomic_commit_tail(struct drm_atomic_commit *state)
+@@ -218,6 +285,7 @@ void msm_atomic_commit_tail(struct drm_atomic_commit *state)
  	struct drm_crtc *async_crtc = NULL;
  	unsigned crtc_mask = get_crtc_mask(state);
  	bool async = can_do_async(state, &async_crtc);
@@ -531,7 +559,7 @@ index a8babf1..9adee64 100644
  
  	trace_msm_atomic_commit_tail_start(async, crtc_mask);
  
-@@ -245,8 +319,10 @@ void msm_atomic_commit_tail(struct drm_atomic_commit *state)
+@@ -245,8 +313,10 @@ void msm_atomic_commit_tail(struct drm_atomic_commit *state)
  	 * Push atomic updates down to hardware:
  	 */
  	drm_atomic_helper_commit_modeset_disables(dev, state);
@@ -543,6 +571,15 @@ index a8babf1..9adee64 100644
  
  	if (async) {
  		struct msm_pending_timer *timer =
+@@ -310,6 +380,8 @@ fallback:
+ 	kms->funcs->wait_flush(kms, crtc_mask);
+ 	trace_msm_atomic_wait_flush_finish(crtc_mask);
+ 
++	if (!enabled)
++		drm_panel_first_picture(state);
+ 	vblank_put(kms, crtc_mask);
+ 
+ 	lock_crtcs(kms, crtc_mask);
 diff --git a/drivers/gpu/drm/msm/msm_kms.c b/drivers/gpu/drm/msm/msm_kms.c
 index e5d0ea6..d3ec190 100644
 --- a/drivers/gpu/drm/msm/msm_kms.c
@@ -584,10 +621,38 @@ index 68017d4..9dacd43 100644
  	struct msm_pending_timer pending_timers[MAX_CRTCS];
  
 diff --git a/include/drm/drm_panel.h b/include/drm/drm_panel.h
-index 58113ea..84e62a1 100644
+index 58113ea..b9f35dc 100644
 --- a/include/drm/drm_panel.h
 +++ b/include/drm/drm_panel.h
-@@ -288,6 +288,14 @@ struct drm_panel {
+@@ -36,7 +36,9 @@ struct backlight_device;
+ struct dentry;
+ struct device_node;
+ struct drm_bridge;
++struct drm_atomic_commit;
+ struct drm_connector;
++struct drm_crtc;
+ struct drm_device;
+ struct drm_panel_follower;
+ struct drm_panel;
+@@ -111,6 +113,17 @@ struct drm_panel_funcs {
+ 	 */
+ 	int (*unprepare)(struct drm_panel *panel);
+ 
++	/**
++	 * @first_picture:
++	 *
++	 * Called after the panel was enabled, once its first picture is being
++	 * sent. The next one waits until this returns. After self refresh, the
++	 * first picture is the last one again.
++	 *
++	 * This function is optional.
++	 */
++	void (*first_picture)(struct drm_panel *panel, struct drm_crtc *crtc);
++
+ 	/**
+ 	 * @get_modes:
+ 	 *
+@@ -288,6 +301,14 @@ struct drm_panel {
  	 */
  	bool prepare_prev_first;
  
@@ -602,6 +667,14 @@ index 58113ea..84e62a1 100644
  	/**
  	 * @prepared:
  	 *
+@@ -338,6 +359,7 @@ int devm_drm_panel_add(struct device *dev, struct drm_panel *panel);
+ 
+ void drm_panel_prepare(struct drm_panel *panel);
+ void drm_panel_unprepare(struct drm_panel *panel);
++void drm_panel_first_picture(struct drm_atomic_commit *state);
+ 
+ void drm_panel_enable(struct drm_panel *panel);
+ void drm_panel_disable(struct drm_panel *panel);
 diff --git a/include/drm/drm_self_refresh_helper.h b/include/drm/drm_self_refresh_helper.h
 index 95c1901..d06d0b5 100644
 --- a/include/drm/drm_self_refresh_helper.h

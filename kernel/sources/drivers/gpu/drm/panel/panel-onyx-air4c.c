@@ -26,11 +26,14 @@
 #include <drm/drm_of.h>
 #include <drm/drm_panel.h>
 #include <drm/drm_probe_helper.h>
+#include <drm/drm_vblank.h>
 
 #define REG_FULL_REFRESH	0x01	/* 7: a gentle one, needs video. 0: flashes */
 #define REG_FAST_WAVEFORM	0x02	/* 4: the vendor's "4T" one, 3 after power-on */
 #define REG_DISPLAY_MODE	0x06	/* 1: refresh on its own when the image changes */
-#define REG_UI_MODE		0x07	/* 0x15: draw the changes in 16 shades */
+#define REG_UI_MODE		0x07
+#define  UI_MODE_16_SHADES	0x15	/* draw the changes in 16 shades */
+#define  UI_MODE_SYNC		0x20	/* the panel already shows this picture */
 #define REG_DEBOUNCE		0x10	/* 4 after power-on */
 #define REG_PM_STATE		0x20	/* 0 or 1: asleep */
 
@@ -56,6 +59,7 @@ struct air4c {
 	bool wanted;	/* the screen is on or about to be */
 	bool video;
 	bool quality;
+	bool forgot;	/* the TCON lost the picture together with its power */
 	unsigned long on_since;
 	ktime_t off_since;
 	unsigned long off_at;	/* before this, suspend has to wait */
@@ -127,6 +131,7 @@ static int air4c_power_on(struct air4c *p)
 	if (ret)
 		return ret;
 	p->powered = true;
+	p->forgot = true;
 	p->on_since = jiffies;
 
 	fsleep(1000);
@@ -140,13 +145,12 @@ static int air4c_power_on(struct air4c *p)
 	gpiod_set_value_cansleep(p->reset, 0);
 
 	/* The FPGA loads its image from its own flash, in about 65 ms. */
-	if (!wait_event_timeout(p->loaded, gpiod_get_value(p->done) == 1, 5 * HZ))
-		ret = -ETIMEDOUT;
-	else
-		ret = air4c_set(p, REG_UI_MODE, 0x20);
-	if (ret)
+	if (!wait_event_timeout(p->loaded, gpiod_get_value(p->done) == 1, 5 * HZ)) {
 		air4c_power_off(p);
-	return ret;
+		return -ETIMEDOUT;
+	}
+	fsleep(1000);
+	return 0;
 }
 
 /*
@@ -213,17 +217,32 @@ err:
 	return ret;
 }
 
-static int air4c_enable(struct drm_panel *panel)
+/*
+ * The TCON only draws what changes. After power-on it does not know what the
+ * panel shows, so tell it once that picture has arrived. Drawing must be off
+ * until then, or it sometimes stops drawing until the next power-off.
+ */
+static void air4c_first_picture(struct drm_panel *panel, struct drm_crtc *crtc)
 {
 	struct air4c *p = to_air4c(panel);
-	int ret;
+	int ret = 0;
 
 	guard(mutex)(&p->lock);
 	if (!p->wanted)
-		return -EHOSTDOWN;
-	ret = air4c_set(p, REG_DISPLAY_MODE, !p->quality);
-	p->video = !ret;
-	return ret;
+		return;
+	drm_crtc_wait_one_vblank(crtc);
+	drm_crtc_wait_one_vblank(crtc);
+	if (p->forgot) {
+		ret = air4c_set(p, REG_UI_MODE, UI_MODE_SYNC);
+		drm_crtc_wait_one_vblank(crtc);
+	}
+	ret = ret ?: air4c_set(p, REG_DISPLAY_MODE, !p->quality);
+	if (ret) {
+		dev_err(panel->dev, "TCON does not draw: %d\n", ret);
+		return;
+	}
+	p->forgot = false;
+	p->video = true;
 }
 
 /* Sleep-in needs running video, so it is sent here and not in unprepare. */
@@ -293,7 +312,7 @@ static enum drm_panel_orientation air4c_get_orientation(struct drm_panel *panel)
 
 static const struct drm_panel_funcs air4c_funcs = {
 	.prepare = air4c_prepare,
-	.enable = air4c_enable,
+	.first_picture = air4c_first_picture,
 	.disable = air4c_disable,
 	.unprepare = air4c_unprepare,
 	.get_modes = air4c_get_modes,
@@ -336,7 +355,7 @@ static ssize_t quality_store(struct device *dev, struct device_attribute *attr,
 		return on ? -EHOSTDOWN : count;
 	ret = i2c_smbus_write_byte_data(p->client, REG_DISPLAY_MODE, !on);
 	if (!ret && on)
-		ret = i2c_smbus_write_byte_data(p->client, REG_UI_MODE, 0x15);
+		ret = i2c_smbus_write_byte_data(p->client, REG_UI_MODE, UI_MODE_16_SHADES);
 	return ret ?: count;
 }
 static DEVICE_ATTR_WO(quality);
