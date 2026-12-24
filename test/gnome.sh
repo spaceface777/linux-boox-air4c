@@ -1,8 +1,8 @@
 #!/bin/bash
 # gnome.sh DIR MODE: starts GNOME Shell with our packages for it from DIR,
-# without a screen. MODE is user, lock or sleep (both with the real
-# settings daemon), gdm (the login screen) or initial-setup. See Dockerfile for
-# the container options.
+# without a screen. MODE is user, screens (a second one), lock or sleep (both with
+# the real settings daemon), gdm (the login screen) or initial-setup. See
+# Dockerfile for the container options.
 set -uo pipefail
 export LANG=C.UTF-8 MODE=$2
 
@@ -15,6 +15,9 @@ if [ "$(id -u)" = 0 ]; then
 	bsdtar -xOf "$1"/air4c-config-*.pkg.tar.* etc/xdg/monitors.xml | sed 's/DSI-1/Meta-0/
 		s/<vendor>unknown/<vendor>MetaVendor/; s/<product>unknown/<product>MetaVirtualMonitor/
 		s/<serial>unknown/<serial>0x00/; s/38.000/60.000/' > /etc/xdg/monitors.xml
+	[ "$2" != screens ] || sed -i 's|</configuration>|<logicalmonitor><x>930</x><y>0</y><scale>1</scale><monitor>\
+		<monitorspec><connector>Meta-1</connector><vendor>MetaVendor</vendor><product>MetaVirtualMonitor</product><serial>0x01</serial></monitorspec>\
+		<mode><width>1280</width><height>800</height><rate>60.000</rate></mode></monitor></logicalmonitor>&|' /etc/xdg/monitors.xml
 
 	# Pretend to have the tablet's lights and E Ink controller.
 	for light in warm white; do
@@ -102,7 +105,7 @@ white() { # is at least 80% of the screen white, within a few seconds? If not, s
 			from gi.repository import GdkPixbuf
 			p = GdkPixbuf.Pixbuf.new_from_file(sys.argv[1])
 			data, row, step = p.get_pixels(), p.get_rowstride(), p.get_n_channels()
-			pixels = [data[y * row + x * step:][:3] for y in range(0, p.get_height(), 20) for x in range(0, p.get_width(), 20)]
+			pixels = [data[y * row + x * step:y * row + x * step + 3] for y in range(0, p.get_height(), 20) for x in range(0, p.get_width(), 20)]
 			white = pixels.count(b'\xff\xff\xff')
 			if white < 0.8 * len(pixels): sys.exit(f'{white} of {len(pixels)} points are white')
 		EOF
@@ -123,24 +126,44 @@ greys() { # FILE: the greys in the middle of the test's grey square, and whether
 		print(sorted(set(dots)), 0.4 < dots.count(255) / len(dots) < 0.6)
 	EOF
 }
-grey_square() { # show a grey square, and take pictures of the screen itself and for recordings, and a screenshot
-	js "globalThis.grey = new imports.gi.St.Widget({style: 'background-color: #808080', x: global.stage.width / 2 - 200, y: global.stage.height / 2 - 200, width: 400, height: 400});
-		Main.uiGroup.add_child(grey)" > /dev/null
-	sleep 1
+same() { # FILE FILE: are the middles of these pictures the same, pixel by pixel?
+	python3 - "$@" <<-EOF
+		import gi, sys
+		gi.require_version('GdkPixbuf', '2.0')
+		from gi.repository import GdkPixbuf
+		pictures = [GdkPixbuf.Pixbuf.new_from_file(name) for name in sys.argv[1:]]
+		w, h = pictures[0].get_width(), pictures[0].get_height()
+		half = min(w, h) // 6
+		a, b = [p.new_subpixbuf(w // 2 - half, h // 2 - half, 2 * half, 2 * half).copy().get_pixels() for p in pictures]
+		print('yes' if a == b else 'no')
+	EOF
+}
+picture() { # NAME [SCREEN [BUFFER]]: save what this screen shows, or what recordings get from it (get_framebuffer)
 	js "const {Gio, Shell} = imports.gi;
-		const [view] = global.stage.peek_stage_views();
-		for (const [name, buffer] of [['screen', view.get_onscreen()], ['recording', view.get_framebuffer()]]) {
-			const picture = buffer.get_texture();
-			const file = Gio.File.new_for_path('/tmp/' + name + '.png').replace(null, false, 0, null);
-			Shell.Screenshot.composite_to_stream(picture, 0, 0, picture.get_width(), picture.get_height(), 1,
-				null, 0, 0, 1, file, () => file.close(null));
-		}" > /dev/null
+		const view = global.stage.peek_stage_views().find(v => v.name === 'Meta-${2:-0}');
+		const picture = view.${3:-get_onscreen}().get_texture();
+		const file = Gio.File.new_for_path('/tmp/$1.png').replace(null, false, 0, null);
+		Shell.Screenshot.composite_to_stream(picture, 0, 0, picture.get_width(), picture.get_height(), 1,
+			null, 0, 0, 1, file, () => file.close(null))" > /dev/null
+	sleep 1
+}
+square() { # NAME COLOUR SIZE [SCREEN]: show a square in the middle of this screen
+	js "const {x, y, width, height} = Main.layoutManager.monitors[${4:-0}];
+		globalThis.$1 = new imports.gi.St.Widget({style: 'background-color: $2', width: $3, height: $3,
+			x: x + (width - $3) / 2, y: y + (height - $3) / 2});
+		Main.uiGroup.add_child($1)" > /dev/null
+	sleep 1
+}
+grey_square() { # show a grey square, and take pictures of the screen itself and for recordings, and a screenshot
+	square grey '#808080' 400
+	picture screen
+	picture recording 0 get_framebuffer
 	gdbus call --session -d org.gnome.Shell.Screenshot -o /org/gnome/Shell/Screenshot \
 		-m org.gnome.Shell.Screenshot.Screenshot false false /tmp/screenshot.png > /dev/null
-	sleep 2
+	sleep 1
 	js "grey.destroy()" > /dev/null
 }
-colours="global.stage.peek_stage_views().every(view => view.has_output_snippet())"
+colours="global.stage.peek_stage_views().map(view => view.has_output_snippet()).join()"
 refreshes() { stat -c %s /sys/bus/i2c/drivers/air4c-tcon/1-0034/refresh; } # how many so far
 quality() { tail -c1 /sys/bus/i2c/drivers/air4c-tcon/1-0034/quality; } # the last order to the panel
 sleeps() { # how often the shell and the settings daemon asked the login manager
@@ -187,7 +210,12 @@ power_mode() { # as the settings daemon sees it: 0 is on, and 3 is off
 }
 screen="!global.backend.get_monitor_manager().power_saving"
 
-case $MODE in lock | sleep) shell=user daemon=yes ;; *) shell=$MODE daemon= ;; esac
+daemon= shell=user second=()
+case $MODE in
+lock | sleep) daemon=yes ;;
+screens) second=(--virtual-monitor 1280x800) ;;
+*) shell=$MODE ;;
+esac
 if [ $daemon ]; then # the session manager, for the settings daemon
 	python3 -m dbusmock org.gnome.SessionManager /org/gnome/SessionManager org.gnome.SessionManager > /tmp/session-manager.log 2>&1 &
 	gdbus wait --session --timeout 10 org.gnome.SessionManager
@@ -199,7 +227,7 @@ if [ $daemon ]; then # the session manager, for the settings daemon
 	"${manager[@]}" org.freedesktop.DBus.Mock.AddObject /org/gnome/SessionManager/Presence \
 		org.gnome.SessionManager.Presence "{'status': <uint32 0>}" "[]" > /dev/null
 fi
-gnome-shell --headless --virtual-monitor 1860x2480 --unsafe-mode --mode="$shell" > /tmp/shell.log 2>&1 &
+gnome-shell --headless --virtual-monitor 1860x2480 "${second[@]}" --unsafe-mode --mode="$shell" > /tmp/shell.log 2>&1 &
 for _ in $(seq 30); do
 	sleep 1
 	[ "$(js 1 2> /dev/null)" != 1 ] || break
@@ -208,7 +236,7 @@ done
 is "is running" "$(js Main.sessionMode.currentMode)" "$shell"
 is "screen is at 200%" "$(js "global.display.get_monitor_scale(0)")" 2
 case $MODE in
-user | lock | sleep) extensions="true true true" features=5 ;;
+user | screens | lock | sleep) extensions="true true true" features=5 ;;
 gdm) extensions="true false false" features=4 ;;
 initial-setup) extensions="true false false" features=5 ;;
 esac
@@ -225,8 +253,31 @@ icon="Main.panel.statusArea.a11y?.container.visible ?? false"
 is "hides the accessibility icon" "$(js "$icon")" false
 
 js "Main.overview.hide()" > /dev/null
-is "screen is white" "$(white)" yes
+if [ "$MODE" = screens ]; then
+	sleep 2 # not all white: two screens leave an empty corner
+else
+	is "screen is white" "$(white)" yes
+fi
 is "refreshes once at the start" "$(refreshes)" 1
+
+if [ "$MODE" = user ] || [ "$MODE" = screens ]; then
+	is "leaves screens alone that are not built in" "$(js "$colours")" "$([ "$MODE" = user ] && echo false || echo false,false)"
+	js "imports.gi.Meta.Monitor.prototype.is_builtin = function () { return this.get_connector() === 'Meta-0'; }" > /dev/null
+	for dither in false true; do # notices it when a setting changes
+		gsettings set org.gnome.shell.extensions.air4c dither $dither
+		sleep .5
+	done
+fi
+
+if [ "$MODE" = screens ]; then
+	is "enhances only the colours of the built-in screen" "$(js "$colours")" true,false
+	for want in "0:[0, 255] True" "1:[128] False"; do
+		square grey '#808080' 400 "${want%%:*}"
+		picture screen "${want%%:*}"
+		is "screen ${want%%:*}: greys" "$(greys /tmp/screen.png)" "${want#*:}"
+		js "grey.destroy()" > /dev/null
+	done
+fi
 
 if [ "$MODE" = gdm ]; then
 	login="Main.screenShield._dialog"
@@ -419,6 +470,16 @@ if [ "$MODE" = user ]; then
 		is "$way: the rotate button turns the screen" "$(rotation)" "$turned"
 		grey_square
 		is "$way: greys are dots" "$(greys /tmp/screen.png)" "[0, 255] True"
+		square grey '#808080' 400
+		picture before
+		square small '#404040' 40
+		picture partly
+		js "global.stage.queue_redraw()" > /dev/null
+		sleep 1
+		picture fully
+		js "small.destroy(); grey.destroy()" > /dev/null
+		is "$way: a small change looks like drawing everything again" \
+			"$(same /tmp/before.png /tmp/partly.png), $(same /tmp/partly.png /tmp/fully.png)" "no, yes"
 		cover true
 		sleep 1.5
 		is "$way: rotation with the cover closed" "$(rotation)" "$turned"
@@ -448,7 +509,7 @@ if [ "$MODE" = user ]; then
 	is "recordings have real greys" "$(greys /tmp/recording.png)" "[128] False"
 	js "Main.extensionManager.disableExtension('air4c@air4c.local')" > /dev/null
 	sleep 1
-	is "can be turned off" "$(js "$colours + ' ' + !!Main.panel.statusArea['air4c-refresh']")" "false false"
+	is "can be turned off" "$(js "[$colours, !!Main.panel.statusArea['air4c-refresh']].join()")" false,false
 	js "Main.screenShield.lock(false)" > /dev/null
 	sleep 1.6
 	gdbus call --session "${displays[@]:0:4}" -m org.freedesktop.DBus.Properties.Set \

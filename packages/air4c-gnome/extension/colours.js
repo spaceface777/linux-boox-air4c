@@ -58,9 +58,11 @@ export class Colours {
             `cogl_color_out.rgb = ${dots ? `air4c_dots(${colour})` : colour};`);
     }
 
+    // Only the E Ink panel needs it. Other screens can come over the network.
     _show(snippet) {
+        const panels = this._monitors.get_monitors().filter(m => m.is_builtin()).map(m => m.get_connector());
         for (const view of global.stage.peek_stage_views())
-            view.set_output_snippet(snippet);
+            view.set_output_snippet(panels.includes(view.name) ? snippet : null);
     }
 
     destroy() {

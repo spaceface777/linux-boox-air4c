@@ -2,8 +2,8 @@ Let the shell change the picture on its way to the screen
 
 An effect on the whole desktop needs another pass over every pixel, also ends up in
 screen recordings, and full-screen windows can skip it. The pass that turns the
-picture for a rotated screen can do the same at no extra cost. Not proposed
-upstream yet.
+picture for a rotated screen can do the same. Other screens need an extra pass
+for it. Not proposed upstream yet.
 
 --- a/clutter/clutter/clutter-stage-view.c
 +++ b/clutter/clutter/clutter-stage-view.c
