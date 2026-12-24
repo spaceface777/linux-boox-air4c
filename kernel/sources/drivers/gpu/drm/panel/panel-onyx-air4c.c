@@ -107,6 +107,8 @@ static void air4c_power_off(struct air4c *p)
 	msleep(60);
 	read_poll_timeout(i2c_smbus_read_byte_data, state, state <= 1, 10000,
 			  500000, false, p->client, REG_PM_STATE);
+	if (state < 0 || state > 1)
+		dev_warn(&p->client->dev, "TCON may not be asleep: %d\n", state);
 	msleep(CLEAN_UP_MS);
 
 	gpiod_set_value_cansleep(p->reset, 1);
@@ -225,23 +227,25 @@ err:
 static void air4c_first_picture(struct drm_panel *panel, struct drm_crtc *crtc)
 {
 	struct air4c *p = to_air4c(panel);
-	int ret = 0;
+	int ret;
 
 	guard(mutex)(&p->lock);
 	if (!p->wanted)
 		return;
-	drm_crtc_wait_one_vblank(crtc);
-	drm_crtc_wait_one_vblank(crtc);
-	if (p->forgot) {
-		ret = air4c_set(p, REG_UI_MODE, UI_MODE_SYNC);
-		drm_crtc_wait_one_vblank(crtc);
-	}
-	ret = ret ?: air4c_set(p, REG_DISPLAY_MODE, !p->quality);
+	ret = drm_crtc_wait_one_vblank(crtc) ?: drm_crtc_wait_one_vblank(crtc);
+	if (!ret && p->forgot)
+		ret = air4c_set(p, REG_UI_MODE, UI_MODE_SYNC) ?:
+		      drm_crtc_wait_one_vblank(crtc);
+	if (!ret)
+		p->forgot = false;
+	else
+		dev_err(panel->dev, "TCON may leave old parts: %d\n", ret);
+	/* Draw all the same. A full refresh cleans up, but only while it draws. */
+	ret = air4c_set(p, REG_DISPLAY_MODE, !p->quality);
 	if (ret) {
 		dev_err(panel->dev, "TCON does not draw: %d\n", ret);
 		return;
 	}
-	p->forgot = false;
 	p->video = true;
 }
 
