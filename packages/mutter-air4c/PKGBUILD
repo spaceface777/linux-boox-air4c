@@ -4,7 +4,7 @@
 pkgname=mutter-air4c
 _pkgname=mutter
 pkgver=51.2
-pkgrel=2.4
+pkgrel=2.5
 pkgdesc='Window manager and compositor for GNOME, for the BOOX Note Air 4C'
 arch=(aarch64)
 url=https://gitlab.gnome.org/GNOME/mutter

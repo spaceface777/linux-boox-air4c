@@ -7,25 +7,49 @@ for it. Not proposed upstream yet.
 
 --- a/clutter/clutter/clutter-stage-view.c
 +++ b/clutter/clutter/clutter-stage-view.c
-@@ -80,6 +80,7 @@ typedef struct _ClutterStageViewPrivate
+@@ -64,6 +64,9 @@ enum
+ 
+ guint stage_view_signals[N_SIGNALS] = { 0 };
+ 
++/* Layer 0 is the picture, and the colour pipeline has its own from 10 on. */
++#define OUTPUT_TEXTURE_LAYER 1
++
+ typedef struct _ClutterStageViewPrivate
+ {
+   char *name;
+@@ -80,6 +83,8 @@ typedef struct _ClutterStageViewPrivate
    guint ensure_offscreen_idle_id;
    CoglOffscreen *offscreen;
    CoglPipeline *offscreen_pipeline;
 +  CoglSnippet *output_snippet;
++  CoglTexture *output_texture;
  
    gboolean use_shadowfb;
    struct {
-@@ -270,6 +271,9 @@ ensure_stage_view_offscreen_pipeline (ClutterStageView *view)
+@@ -270,6 +275,22 @@ ensure_stage_view_offscreen_pipeline (ClutterStageView *view)
                                                   priv->output_color_state,
                                                   CLUTTER_COLOR_STATE_TRANSFORM_OPAQUE);
  
 +  if (priv->output_snippet)
 +    cogl_pipeline_add_snippet (pipeline, priv->output_snippet);
 +
++  if (priv->output_texture)
++    {
++      cogl_pipeline_set_layer_texture (pipeline, OUTPUT_TEXTURE_LAYER,
++                                       priv->output_texture);
++      cogl_pipeline_set_layer_combine (pipeline, OUTPUT_TEXTURE_LAYER,
++                                       "RGBA = REPLACE(PREVIOUS)", NULL);
++      cogl_pipeline_set_layer_wrap_mode (pipeline, OUTPUT_TEXTURE_LAYER,
++                                         COGL_PIPELINE_WRAP_MODE_REPEAT);
++      cogl_pipeline_set_layer_filters (pipeline, OUTPUT_TEXTURE_LAYER,
++                                       COGL_PIPELINE_FILTER_NEAREST,
++                                       COGL_PIPELINE_FILTER_NEAREST);
++    }
++
    g_set_object (&priv->offscreen_pipeline, pipeline);
  }
  
-@@ -300,6 +304,7 @@ clutter_stage_view_invalidate_offscreen (ClutterStageView *view)
+@@ -300,6 +321,7 @@ clutter_stage_view_invalidate_offscreen (ClutterStageView *view)
      }
  
    if (priv->transform == MTK_MONITOR_TRANSFORM_NORMAL &&
@@ -33,7 +57,7 @@ for it. Not proposed upstream yet.
        !clutter_color_pipeline_shader_needs_color_state (priv->color_state,
                                                          priv->output_color_state,
                                                          CLUTTER_COLOR_STATE_TRANSFORM_OPAQUE))
-@@ -366,6 +371,47 @@ clutter_stage_view_set_output_color_state (ClutterStageView  *view,
+@@ -366,6 +388,54 @@ clutter_stage_view_set_output_color_state (ClutterStageView  *view,
                     color_state);
  }
  
@@ -41,6 +65,8 @@ for it. Not proposed upstream yet.
 + * clutter_stage_view_set_output_snippet:
 + * @view: a #ClutterStageView
 + * @snippet: (nullable): a #CoglSnippet for the fragment hook, or %NULL
++ * @texture: (nullable): a #CoglTexture for the snippet, which finds it as
++ *   cogl_sampler1, without smoothing and repeated in all directions
 + *
 + * Changes the picture on its way to the output. Screenshots and screen casts
 + * keep the original. If the output is rotated, this happens in the same pass.
@@ -48,12 +74,17 @@ for it. Not proposed upstream yet.
 + */
 +void
 +clutter_stage_view_set_output_snippet (ClutterStageView *view,
-+                                       CoglSnippet      *snippet)
++                                       CoglSnippet      *snippet,
++                                       CoglTexture      *texture)
 +{
 +  ClutterStageViewPrivate *priv =
 +    clutter_stage_view_get_instance_private (view);
 +
-+  if (!g_set_object (&priv->output_snippet, snippet))
++  gboolean changed;
++
++  changed = g_set_object (&priv->output_snippet, snippet);
++  changed |= g_set_object (&priv->output_texture, texture);
++  if (!changed)
 +    return;
 +
 +  if (snippet && priv->offscreen)
@@ -81,7 +112,7 @@ for it. Not proposed upstream yet.
  static void
  clutter_stage_view_ensure_color_states (ClutterStageView *view)
  {
-@@ -520,6 +566,8 @@ clutter_stage_view_after_paint (ClutterStageView *view,
+@@ -520,6 +590,8 @@ clutter_stage_view_after_paint (ClutterStageView *view,
  
    if (priv->offscreen)
      {
@@ -90,23 +121,25 @@ for it. Not proposed upstream yet.
        if (priv->shadow.framebuffer)
          {
            CoglFramebuffer *shadowfb =
-@@ -1314,6 +1362,7 @@ clutter_stage_view_dispose (GObject *object)
+@@ -1314,6 +1386,8 @@ clutter_stage_view_dispose (GObject *object)
    g_clear_object (&priv->color_state);
    g_clear_object (&priv->offscreen);
    g_clear_object (&priv->offscreen_pipeline);
 +  g_clear_object (&priv->output_snippet);
++  g_clear_object (&priv->output_texture);
    g_clear_object (&priv->output_color_state);
    g_clear_pointer (&priv->redraw_clip, mtk_region_unref);
    g_clear_pointer (&priv->accumulated_redraw_clip, mtk_region_unref);
 --- a/clutter/clutter/clutter-stage-view.h
 +++ b/clutter/clutter/clutter-stage-view.h
-@@ -92,6 +92,13 @@ ClutterColorState * clutter_stage_view_get_color_state (ClutterStageView *view);
+@@ -92,6 +92,14 @@ ClutterColorState * clutter_stage_view_get_color_state (ClutterStageView *view);
  CLUTTER_EXPORT
  ClutterColorState * clutter_stage_view_get_output_color_state (ClutterStageView *view);
  
 +CLUTTER_EXPORT
 +void clutter_stage_view_set_output_snippet (ClutterStageView *view,
-+                                            CoglSnippet      *snippet);
++                                            CoglSnippet      *snippet,
++                                            CoglTexture      *texture);
 +
 +CLUTTER_EXPORT
 +gboolean clutter_stage_view_has_output_snippet (ClutterStageView *view);
