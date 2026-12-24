@@ -64,9 +64,11 @@ check "sensors: registry matches the tested one" is \
 service=$(bsdtar -xOf rmtfs-[0-9]*.pkg.tar.* usr/lib/systemd/system/rmtfs.service)
 check "rmtfs: uses the copies" grep -qx 'ExecStart=/usr/bin/rmtfs -s -o /var/lib/rmtfs' <<< "$service"
 
-# Arch's is installed here. Ours must follow it.
-check "mutter: based on Arch's current one" grep -q "^$(pacman -Q mutter | cut -d' ' -f2)\." \
-	<(bsdtar -xOf mutter-air4c-[0-9]*.pkg.tar.* .PKGINFO | sed -n 's/^pkgver = //p')
+# Arch's are installed here. Ours must follow them.
+for p in mutter gnome-shell; do
+	check "$p: based on Arch's current one" grep -q "^$(pacman -Q $p | sed 's/.*[ :]//')\." \
+		<(bsdtar -xOf $p-air4c-[0-9]*.pkg.tar.* .PKGINFO | sed -n 's/^pkgver = //p')
+done
 
 check "packages: install" pacman -U --noconfirm --ask 4 "${files[@]}"
 check "GNOME defaults: no mistakes" glib-compile-schemas --strict --dry-run /usr/share/glib-2.0/schemas

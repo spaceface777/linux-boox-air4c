@@ -1,0 +1,323 @@
+Listen for a finger as soon as the lock screen turns on
+
+GNOME starts the reader with the password prompt, and only a new prompt starts
+it again after its 30 seconds. Now the prompt stays behind the clock and the
+fingerprint service alone starts again, a few times at most. The password field
+only takes the focus, which opens the on-screen keyboard, once somebody uses it.
+Our choice for the tablet, so not for upstream.
+
+--- a/js/gdm/authPrompt.js
++++ b/js/gdm/authPrompt.js
+@@ -169,6 +169,9 @@ export const AuthPrompt = GObject.registerClass({
+         this._gdmClient = gdmClient;
+         this._mode = mode;
+         this._defaultButtonWellActor = null;
++
++        // Whether the prompt may take the keyboard focus on its own
++        this.takesFocus = true;
+         this._cancelledRetries = 0;
+ 
+         this.connect('notify::prompt-step', () => this._updateCancelButton());
+@@ -369,6 +372,7 @@ export const AuthPrompt = GObject.registerClass({
+             });
+ 
+             entry.clutter_text.connect('activate', () => this._activateNext());
++            entry.clutter_text.connect('key-focus-in', () => (this.takesFocus = true));
+         });
+ 
+         this._defaultButtonWell = new St.Widget({
+@@ -921,9 +925,11 @@ export const AuthPrompt = GObject.registerClass({
+         authWidget.reactive = sensitive;
+ 
+         if (sensitive) {
+-            authWidget.grab_key_focus();
++            if (this.takesFocus)
++                authWidget.grab_key_focus();
+         } else {
+-            this.grab_key_focus();
++            if (this.takesFocus)
++                this.grab_key_focus();
+ 
+             if (authWidget === this._passwordEntry)
+                 authWidget.password_visible = false;
+@@ -950,6 +956,11 @@ export const AuthPrompt = GObject.registerClass({
+         this._userWell.set_child(userWidget);
+     }
+ 
++    listenForFingerprint(listen) {
++        if (this.verificationStatus !== AuthPromptStatus.VERIFICATION_SUCCEEDED)
++            this._userVerifier.listenForFingerprint(listen);
++    }
++
+     selectMechanism(mechanism) {
+         const invalidStatus = [
+             AuthPromptStatus.VERIFICATION_SUCCEEDED,
+@@ -1049,7 +1060,7 @@ export const AuthPrompt = GObject.registerClass({
+             this._mainContent = newMainContent;
+         }
+ 
+-        if (this._mainContent === this._inputWell)
++        if (this._mainContent === this._inputWell && this.takesFocus)
+             this._entry.grab_key_focus();
+     }
+ 
+@@ -1099,6 +1110,9 @@ export const AuthPrompt = GObject.registerClass({
+         if (this.verificationStatus === AuthPromptStatus.VERIFICATION_SUCCEEDED)
+             return;
+ 
++        // The prompt may live on, so do not let reset() keep the typed text
++        this._clearPreemptiveState();
++
+         // If we're in a multi-step flow (step > 1), go back to step 1 instead of full reset
+         if (this.promptStep > 1) {
+             this.reset({softReset: true});
+--- a/js/gdm/authServices.js
++++ b/js/gdm/authServices.js
+@@ -531,6 +531,8 @@ export class AuthServices extends GObject.Object {
+             `_handleCanStartService in ${this.constructor.name}`);
+     }
+ 
++    listenForFingerprint(_listen) {}
++
+     addCredentialManager(_serviceName, _credentialManager) {}
+ 
+     removeCredentialManager(_serviceName) {}
+--- a/js/gdm/authServicesLegacy.js
++++ b/js/gdm/authServicesLegacy.js
+@@ -13,6 +13,8 @@ import {MessageType} from './userVerifier.js';
+ 
+ const FINGERPRINT_ERROR_TIMEOUT_WAIT = 15;
+ const FINGERPRINT_READY_TIMEOUT_MS = 500;
++const FINGERPRINT_RESTART_TIMEOUT_MS = 1000;
++const FINGERPRINT_RESTARTS = 3;
+ 
+ const PASSWORD_SERVICE_NAME = 'gdm-password';
+ const SMARTCARD_SERVICE_NAME = 'gdm-smartcard';
+@@ -75,6 +77,8 @@ export class AuthServicesLegacy extends AuthServices {
+         this.addCredentialManager(Vmware.SERVICE_NAME, Vmware.getVmwareCredentialsManager());
+ 
+         this._fingerprintReadyTimeoutId = 0;
++        this._fingerprintRestartId = 0;
++        this._fingerprintRestarts = 0;
+     }
+ 
+     _handleAnswerQuery(serviceName, answer) {
+@@ -130,6 +134,57 @@ export class AuthServicesLegacy extends AuthServices {
+             GLib.source_remove(this._fingerprintReadyTimeoutId);
+             this._fingerprintReadyTimeoutId = 0;
+         }
++        if (this._fingerprintRestartId) {
++            GLib.source_remove(this._fingerprintRestartId);
++            this._fingerprintRestartId = 0;
++        }
++    }
++
++    /**
++     * Start the fingerprint service whenever it is not running, without
++     * touching the other services. It stops when nobody touches the reader for
++     * a while, or at once when the reader is still in use. Every call allows a
++     * few more starts, so that a service that keeps failing does not go on
++     * forever.
++     *
++     * @param {boolean} listen - false to leave the service off once it stops
++     */
++    listenForFingerprint(listen) {
++        this._fingerprintRestarts = listen ? FINGERPRINT_RESTARTS : 0;
++        if (listen) {
++            this._fingerprintManager?.checkReaderType(this._cancellable);
++            this._startFingerprint();
++        }
++    }
++
++    _startFingerprint() {
++        // Until it has stopped, it must stay marked as unavailable. Otherwise
++        // the whole prompt is reset when it does.
++        if (!this._userVerifier || this._activeServices.has(FINGERPRINT_SERVICE_NAME))
++            return;
++
++        this._unavailableServices.delete(FINGERPRINT_SERVICE_NAME);
++        if (!this._canStartService(FINGERPRINT_SERVICE_NAME))
++            return;
++
++        this._startService(FINGERPRINT_SERVICE_NAME, this._cancellable)
++            .catch(e => logErrorUnlessCancelled(e.cause));
++    }
++
++    _queueFingerprintRestart() {
++        if (!this._fingerprintRestarts)
++            return;
++
++        this._fingerprintRestartId = GLib.timeout_add_once(
++            GLib.PRIORITY_DEFAULT,
++            FINGERPRINT_RESTART_TIMEOUT_MS,
++            () => {
++                this._fingerprintRestartId = 0;
++                if (!this._fingerprintRestarts)
++                    return;
++                this._fingerprintRestarts--;
++                this._startFingerprint();
++            });
+     }
+ 
+     _handleOnConversationStarted(serviceName) {
+@@ -304,8 +359,10 @@ export class AuthServicesLegacy extends AuthServices {
+ 
+         if (serviceName === FINGERPRINT_SERVICE_NAME) {
+             this._clearFingerprintSignalHandlers();
+-            if (this._unavailableServices.has(serviceName))
++            if (this._unavailableServices.has(serviceName)) {
+                 this._setFingerprintReady(false);
++                this._queueFingerprintRestart();
++            }
+         }
+ 
+         if (this._unavailableServices.has(serviceName))
+@@ -326,6 +383,10 @@ export class AuthServicesLegacy extends AuthServices {
+             !errorMessage)
+             return;
+ 
++        // A timeout or a busy reader comes without a message. After anything
++        // else, like too many attempts, do not start again by ourselves.
++        this._fingerprintRestarts = 0;
++
+         this.emit('queue-message', {
+             serviceName,
+             message: errorMessage,
+@@ -342,6 +403,8 @@ export class AuthServicesLegacy extends AuthServices {
+     }
+ 
+     _handleOnVerificationComplete(serviceName) {
++        this.listenForFingerprint(false);
++
+         if (this._credentialManagers[serviceName])
+             this._credentialManagers[serviceName].token = null;
+     }
+--- a/js/gdm/userVerifier.js
++++ b/js/gdm/userVerifier.js
+@@ -120,6 +120,10 @@ export class ShellUserVerifier extends Signals.EventEmitter {
+             .some(Boolean);
+     }
+ 
++    listenForFingerprint(listen) {
++        this._authServices.forEach(s => s.listenForFingerprint(listen));
++    }
++
+     needsUsername() {
+         return this._authServices.every(s => s.needsUsername());
+     }
+--- a/js/ui/unlockDialog.js
++++ b/js/ui/unlockDialog.js
+@@ -794,12 +794,36 @@ export const UnlockDialog = GObject.registerClass({
+         this._idleMonitor = global.backend.get_core_idle_monitor();
+         this._idleWatchId = this._idleMonitor.add_idle_watch(IDLE_TIMEOUT * 1000, this._escape.bind(this));
+ 
++        // MetaMonitorManager does not tell whether the screen is on
++        this._powerSaveId = Gio.DBus.session.signal_subscribe(
++            'org.gnome.Mutter.DisplayConfig',
++            'org.freedesktop.DBus.Properties',
++            'PropertiesChanged',
++            '/org/gnome/Mutter/DisplayConfig',
++            'org.gnome.Mutter.DisplayConfig',
++            Gio.DBusSignalFlags.NONE,
++            (_connection, _sender, _path, _iface, _signal, params) => {
++                const mode = params.recursiveUnpack()[1].PowerSaveMode;
++                if (mode !== undefined)
++                    this._onScreenPowerChanged(mode <= 0);
++            });
++
+         this.connect('destroy', this._onDestroy.bind(this));
+     }
+ 
++    // Listen for a finger from the moment the screen turns on, behind the clock.
++    // Not before that: the reader may be in the button that turned it off.
++    _onScreenPowerChanged(isOn) {
++        if (isOn && Main.screenShield.locked)
++            this._ensureAuthPrompt();
++
++        this._authPrompt?.listenForFingerprint(isOn);
++    }
++
+     _onKeyPress() {
+-        if (this._activePage === this._promptBox ||
+-            (this._promptBox && this._promptBox.visible))
++        if ((this._activePage === this._promptBox ||
++            (this._promptBox && this._promptBox.visible)) &&
++            global.stage.key_focus !== this)
+             return Clutter.EVENT_PROPAGATE;
+ 
+         const [, keyval, _, unichar] = this._keyController.get_key();
+@@ -810,6 +834,7 @@ export const UnlockDialog = GObject.registerClass({
+             return Clutter.EVENT_PROPAGATE;
+ 
+         this._showPrompt();
++        this._authPrompt.takesFocus = true;
+ 
+         if (GLib.unichar_isgraph(unichar))
+             this._authPrompt.startPreemptiveInput(unichar);
+@@ -886,6 +911,9 @@ export const UnlockDialog = GObject.registerClass({
+         if (!this._authPrompt) {
+             this._authPrompt = new AuthPrompt.AuthPrompt(this._gdmClient,
+                 AuthPrompt.AuthPromptMode.UNLOCK_ONLY);
++            // The focus opens the on-screen keyboard, so leave it here until
++            // somebody uses the prompt
++            this._authPrompt.takesFocus = false;
+             this._authPrompt.connect('failed', this._fail.bind(this));
+             this._authPrompt.connect('cancelled', this._fail.bind(this));
+             this._authPrompt.connect('reset', this._onReset.bind(this));
+@@ -907,18 +935,15 @@ export const UnlockDialog = GObject.registerClass({
+         this._updateAuthBlocked();
+     }
+ 
+-    _maybeDestroyAuthPrompt() {
++    _releasePromptFocus() {
+         const focus = global.stage.key_focus;
+         if (focus === null ||
+             (this._authPrompt && this._authPrompt.contains(focus)) ||
+             (this._otherUserButton && focus === this._otherUserButton))
+             this.grab_key_focus();
+ 
+-        if (this._authPrompt) {
+-            this._authPrompt.destroy();
+-            this._authPrompt = null;
+-            this._authIndicatorButton.clearItems();
+-        }
++        if (this._authPrompt)
++            this._authPrompt.takesFocus = false;
+     }
+ 
+     _showClock() {
+@@ -930,7 +955,7 @@ export const UnlockDialog = GObject.registerClass({
+         this._adjustment.ease(0, {
+             duration: CROSSFADE_TIME,
+             mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+-            onComplete: () => this._maybeDestroyAuthPrompt(),
++            onComplete: () => this._releasePromptFocus(),
+         });
+     }
+ 
+@@ -1087,14 +1112,14 @@ export const UnlockDialog = GObject.registerClass({
+             duration,
+             onComplete: () => {
+                 if (this._activePage === this._clock)
+-                    this._maybeDestroyAuthPrompt();
++                    this._releasePromptFocus();
+             },
+         });
+     }
+ 
+     _otherUserClicked() {
+-        this._authPrompt.connect('destroy', () => Gdm.goto_login_session_sync(null));
+         this._authPrompt.cancel();
++        Gdm.goto_login_session_sync(null);
+     }
+ 
+     _onDestroy() {
+@@ -1105,6 +1130,8 @@ export const UnlockDialog = GObject.registerClass({
+             this._idleWatchId = 0;
+         }
+ 
++        Gio.DBus.session.signal_unsubscribe(this._powerSaveId);
++
+         if (this._gdmClient) {
+             this._gdmClient = null;
+             delete this._gdmClient;

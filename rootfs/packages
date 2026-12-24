@@ -17,6 +17,7 @@ air4c-config
 air4c-firmware
 air4c-gnome
 fprintd
+gnome-shell-air4c
 iio-sensor-proxy-air4c
 libfprint-air4c
 linux-air4c
@@ -32,7 +33,6 @@ gnome-console
 gnome-control-center
 gnome-initial-setup
 gnome-keyring
-gnome-shell
 gnome-software
 gnome-system-monitor
 gnome-text-editor

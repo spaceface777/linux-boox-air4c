@@ -1,0 +1,53 @@
+# Arch's gnome-shell (1:51.2-1) with the fingerprint reader on the login screen
+# and as soon as the lock screen turns on. Update it together with Arch's.
+# Without their epoch: GitHub does not allow the colon in file names.
+pkgname=gnome-shell-air4c
+_pkgname=gnome-shell
+pkgver=51.2
+pkgrel=1.1
+pkgdesc='Next generation desktop shell, for the BOOX Note Air 4C'
+arch=(aarch64)
+url=https://gitlab.gnome.org/GNOME/gnome-shell
+license=(GPL-3.0-or-later)
+depends=(accountsservice at-spi2-core bash cairo dconf gcr-4 gdk-pixbuf2 gjs glib2
+	glibc gnome-autoar gnome-desktop-4 gnome-session gnome-settings-daemon
+	graphene gsettings-desktop-schemas gtk4 hicolor-icon-theme ibus json-glib
+	libadwaita libcanberra-pulse libgcc libgdm libglvnd libgweather-4 libibus
+	libical libmutter-51.so libnm libnma-gtk4 libpipewire libpulse libsecret
+	libsoup3 libx11 libxext libxfixes mutter pango polkit systemd-libs unzip
+	upower webkitgtk-6.0)
+makedepends=(asciidoc bash-completion evolution-data-server git glib2-devel
+	gnome-keybindings gobject-introspection meson python-docutils sassc)
+optdepends=('evolution-data-server: Evolution calendar integration'
+	'gnome-bluetooth-3.0: Bluetooth support'
+	'gst-plugin-pipewire: Screen recording'
+	'gst-plugins-good: Screen recording')
+provides=($_pkgname=1:$pkgver)
+conflicts=($_pkgname)
+replaces=($_pkgname)
+source=(git+$url.git#tag=$pkgver
+	git+https://gitlab.gnome.org/GNOME/libgnome-volume-control.git#commit=0a4eda0cdc2deb352bebc70ec697c42af46094e4
+	git+https://gitlab.gnome.org/GNOME/libshew.git#commit=d16afc40412b565d2bbecf80335f54a19a978009
+	fingerprint-login.patch
+	fingerprint-unlock.patch)
+b2sums=(8bf4e0a85fd5257ec3b71c59c1ea50e46023cb2bda93bb5ef684de0958e0ad54769999c09df73fe87fbe6be75642e03ed3b78adf4b2be465c9d6ddbfbe520d58
+	b3ff7babceb21522cbdc8f2d11b00fe7c83a820250629f79831b42c4802613aa116a0df58038c76d9948c452c27cd47eca7a0172f06800df571c90f8671c0b6c
+	7b39ef786d0af34f207c36c078fda5410848a5eceb84509b145184be1dbb994aeb3ffa70cb3de363a8460d59c140aafbdee8f74312cf2971a80cc5d485f1b829
+	SKIP SKIP)
+
+prepare() {
+	ln -sf libgnome-volume-control gvc
+	cat fingerprint-login.patch fingerprint-unlock.patch | patch -d $_pkgname -p1
+}
+
+build() {
+	CFLAGS="${CFLAGS/-O2/-O3} -fno-semantic-interposition"
+	LDFLAGS+=" -Wl,-Bsymbolic-functions"
+	export MESON_PACKAGE_CACHE_DIR="$srcdir" # has gvc and libshew
+	arch-meson $_pkgname build -D tests=false
+	meson compile -C build
+}
+
+package() {
+	meson install -C build --no-rebuild --destdir "$pkgdir"
+}

@@ -1,0 +1,47 @@
+Offer the fingerprint reader on the login screen too
+
+GNOME leaves it out because a fingerprint cannot open the keyring, which then
+stays locked until the first password. org.gnome.login-screen
+enable-fingerprint-authentication still turns it off. Our choice for the
+tablet, so not for upstream.
+
+--- a/js/gdm/authServicesLegacy.js
++++ b/js/gdm/authServicesLegacy.js
+@@ -91,7 +91,12 @@ export class AuthServicesLegacy extends AuthServices {
+     _handleBeginVerification() {
+         this._fingerprintManager?.checkReaderType(this._cancellable);
+ 
+-        this.emit('mechanisms-changed');
++        if (this._fingerprintChanged && this._userName) {
++            this._fingerprintChanged = false;
++            this._updateEnabledMechanisms();
++        } else {
++            this.emit('mechanisms-changed');
++        }
+     }
+ 
+     _handleSelectMechanism() {
+@@ -414,9 +419,6 @@ export class AuthServicesLegacy extends AuthServices {
+     }
+ 
+     _connectFingerprintManager() {
+-        if (!this._reauthOnly)
+-            return;
+-
+         this._fingerprintManager = FingerprintManager.getFingerprintManager();
+         this._fingerprintManager.connectObject(
+             'reader-type-changed', () => this._onFingerprintChanged(),
+@@ -435,6 +437,13 @@ export class AuthServicesLegacy extends AuthServices {
+         if (!this._enabledRoles.includes(Role.FINGERPRINT))
+             return;
+ 
++        // New mechanisms start the verification, and without a user that
++        // would replace the user list on the login screen. So wait for one.
++        if (!this._userName) {
++            this._fingerprintChanged = true;
++            return;
++        }
++
+         this._updateEnabledMechanisms();
+         this.emit('reset', {softReset: true, reuseEntryText: true});
+     }
