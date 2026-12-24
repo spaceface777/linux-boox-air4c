@@ -53,7 +53,7 @@ class PanelEffect extends Clutter.ShaderEffect {
 // More contrast and colour, to make up for the pale colour filter. In its fast
 // mode the panel only shows black and white, and our dots look better than its own.
 export class Colours {
-    constructor(_display, settings) {
+    constructor(settings) {
         this._settings = settings;
         settings.connectObject('changed', () => this._sync(), this);
         Main.screenShield.connectObject('locked-changed', () => this._sync(), this);

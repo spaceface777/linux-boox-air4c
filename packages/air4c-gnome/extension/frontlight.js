@@ -42,8 +42,8 @@ class Light {
 // The tablet has a warm and a white light, but GNOME has one slider. The warm
 // light follows it, and the white light joins in from half way.
 export class Frontlight {
-    constructor(display) {
-        this._display = display;
+    constructor() {
+        this._monitors = global.backend.get_monitor_manager();
         this._warm = new Light('frontlight-warm');
         this._white = new Light('frontlight-white');
         this._position = this._warm.fraction || START;
@@ -51,7 +51,7 @@ export class Frontlight {
         this._manager.connectObject('changed', () => this._attach(), this);
         this._attach();
 
-        display.connectObject('changed', () => this._displayChanged(), this);
+        this._monitors.connectObject('notify::power-saving', () => this._displayChanged(), this);
         if (!Main.sessionMode.isGreeter) {
             Main.screenShield.connectObject(
                 'locked-changed', () => this._hold(Main.screenShield.locked),
@@ -62,7 +62,7 @@ export class Frontlight {
     // Locked: off at once, and until somebody wakes the screen.
     _hold(held) {
         this._held = held;
-        this._wasOff = !this._display.on;
+        this._wasOff = this._monitors.power_saving;
         this._sync();
     }
 
@@ -77,7 +77,7 @@ export class Frontlight {
 
     _displayChanged() {
         this._waking = false;
-        if (!this._display.on)
+        if (this._monitors.power_saving)
             this._wasOff = true;
         else if (this._wasOff)
             this._held = false;
@@ -85,7 +85,7 @@ export class Frontlight {
     }
 
     _mix(position) {
-        if (this._held || !(this._display.on || this._waking))
+        if (this._held || (this._monitors.power_saving && !this._waking))
             position = 0;
         this._warm.set(position);
         this._white.set(2 * position - 1);
@@ -124,7 +124,7 @@ export class Frontlight {
 
     destroy() {
         Main.screenShield.disconnectObject(this);
-        this._display.disconnectObject(this);
+        this._monitors.disconnectObject(this);
         this._manager.disconnectObject(this);
         this._detach();
         this._warm.set(0);

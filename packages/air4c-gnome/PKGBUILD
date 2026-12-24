@@ -2,7 +2,7 @@
 # the Kaleido Paper theme, and default settings
 pkgname=air4c-gnome
 pkgver=1
-pkgrel=12
+pkgrel=13
 pkgdesc='GNOME settings and extensions for the BOOX Note Air 4C'
 arch=(any)
 license=(GPL-2.0-or-later GPL-3.0-or-later Apache-2.0)
@@ -29,9 +29,9 @@ prepare() {
 }
 
 package() {
-	# For the fingerprint and the rotation. Not needed to build, where pacman
-	# could not replace Arch's.
-	depends+=(gnome-shell-air4c mutter-air4c)
+	# For the fingerprint, the rotation and the screen's power. Not needed to
+	# build, where pacman could not replace Arch's.
+	depends+=(gnome-shell-air4c 'mutter-air4c>=51.2-2.2')
 	local extensions="$pkgdir/usr/share/gnome-shell/extensions"
 	local schemas="$pkgdir/usr/share/glib-2.0/schemas"
 	install -d "$extensions" "$schemas"

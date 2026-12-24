@@ -13,10 +13,10 @@ const AWAKE = 500;
 // Draws the lock screen in 16 real shades. That is too slow for the desktop,
 // but the lock screen hardly moves, and stays visible while the tablet sleeps.
 export class Shades {
-    constructor(display) {
-        this._display = display;
+    constructor() {
+        this._monitors = global.backend.get_monitor_manager();
         this._file = new PanelFile('quality');
-        display.connectObject('changed', () => this._sync(), this);
+        this._monitors.connectObject('notify::power-saving', () => this._sync(), this);
         Main.screenShield?.connectObject('locked-changed', () => this._sync(), this);
         this._sync();
     }
@@ -24,7 +24,7 @@ export class Shades {
     _sync() {
         if (!Main.screenShield?.locked) {
             this._stop();
-        } else if (this._display.on) {
+        } else if (!this._monitors.power_saving) {
             this._paintId ||= global.stage.connect('after-paint', () => this._changed());
             this._changed();
         }
@@ -48,7 +48,7 @@ export class Shades {
     }
 
     _write(quality, tries) {
-        if (quality && !this._display.on)
+        if (quality && this._monitors.power_saving)
             return;
         try {
             this._file.write(quality ? '1' : '0');
@@ -81,7 +81,7 @@ export class Shades {
     }
 
     destroy() {
-        this._display.disconnectObject(this);
+        this._monitors.disconnectObject(this);
         Main.screenShield?.disconnectObject(this);
         this._stop(1);
     }

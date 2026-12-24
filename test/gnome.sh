@@ -34,6 +34,10 @@ if [ "$(id -u)" = 0 ]; then
 	python3 -m dbusmock --system --template logind > /tmp/logind.log 2>&1 &
 	python3 "$(dirname "$0")/gdm.py" "$2" > /tmp/gdm.log 2>&1 &
 	gdbus wait --system --timeout 10 org.gnome.DisplayManager
+	gdbus wait --system --timeout 10 org.freedesktop.login1
+	gdbus call --system -d org.freedesktop.login1 -o /org/freedesktop/login1 -m org.freedesktop.DBus.Mock.AddObject \
+		/org/freedesktop/login1/session/auto org.freedesktop.login1.Session {} \
+		"[('SetBrightness', 'ssu', '', '')]" > /dev/null
 
 	# The cover, which Mutter asks UPower about
 	python3 -m dbusmock --system --template upower > /tmp/upower.log 2>&1 &
@@ -147,7 +151,15 @@ rotation() { # 0 is portrait, and 1 the landscape with the fingerprint reader at
 	gdbus call --session "${displays[@]}.GetCurrentState" | grep -oP '\[\(0, 0, [\d.]+, (uint32 )?\K\d'
 }
 air4c="Main.extensionManager.lookup('air4c@air4c.local').stateObj"
-screen="$air4c._display.on" light="$air4c._features[0]._warm._level > 0"
+light() { # the last level that the warm light was set to
+	sleep .2
+	grep -oP 'SetBrightness "backlight" "frontlight-warm" \K\d+' /tmp/logind.log | tail -n1
+}
+power_mode() { # as the settings daemon sees it: 0 is on, and 3 is off
+	gdbus call --session "${displays[@]:0:4}" -m org.freedesktop.DBus.Properties.Get \
+		org.gnome.Mutter.DisplayConfig PowerSaveMode | tr -dc 0-9
+}
+screen="!global.backend.get_monitor_manager().power_saving"
 
 gnome-shell --headless --virtual-monitor 1860x2480 --unsafe-mode --mode="$MODE" > /tmp/shell.log 2>&1 &
 for _ in $(seq 30); do
@@ -291,11 +303,13 @@ if [ "$MODE" = user ]; then
 		is "$by: the screen is on until the lock screen is drawn" "$(js "$screen")" true
 		sleep 1.5
 		is "$by: locks" "$(js Main.screenShield.locked)" true
-		is "$by: turns the screen off" "$(js "$screen")" false
+		is "$by: turns the screen off" "$(js "$screen"), $(power_mode)" "false, 3"
 		is "$by: does not fade to black" "$(js "Main.screenShield._shortLightbox.opacity")" 0
-		is "$by: turns the light on at once" "$(js "$on; $light")" true
-		sleep .5
-		is "$by: turns the screen on" "$(js "$screen")" true
+		is "$by: turns the light off" "$(light)" 0
+		js "$on" > /dev/null
+		is "$by: turns the light on at once" "$(light)" 51
+		sleep .3
+		is "$by: turns the screen on" "$(js "$screen"), $(power_mode)" "true, 0"
 		js "Main.screenShield.deactivate(false)" > /dev/null
 		sleep 2
 	done
@@ -346,7 +360,7 @@ if [ "$MODE" = user ]; then
 	press 1
 	is "fingerprint: listens again after the next wake-up" "$(listens)" yes
 	reader Finger timeout > /dev/null
-	js "$air4c._display.turnOff()" > /dev/null
+	js "global.backend.get_monitor_manager().power_saving = true" > /dev/null
 	sleep 1.5
 	is "fingerprint: does not start with the screen off" "$(listens)" no
 	press 1

@@ -6,7 +6,7 @@ import {UnlockDialog} from 'resource:///org/gnome/shell/ui/unlockDialog.js';
 
 // Small changes that suit E Ink. More of them are in stylesheet.css.
 export class Tweaks {
-    constructor(_display, settings) {
+    constructor(settings) {
         this._injections = new InjectionManager();
 
         // Dialogs dim the desktop with a gradient, which turns into grey bands.

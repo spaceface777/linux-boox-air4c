@@ -207,30 +207,21 @@ Our choice for the tablet, so not for upstream.
      }
 --- a/js/ui/unlockDialog.js
 +++ b/js/ui/unlockDialog.js
-@@ -794,12 +794,36 @@ export const UnlockDialog = GObject.registerClass({
+@@ -794,12 +794,27 @@ export const UnlockDialog = GObject.registerClass({
          this._idleMonitor = global.backend.get_core_idle_monitor();
          this._idleWatchId = this._idleMonitor.add_idle_watch(IDLE_TIMEOUT * 1000, this._escape.bind(this));
  
-+        // MetaMonitorManager does not tell whether the screen is on
-+        this._powerSaveId = Gio.DBus.session.signal_subscribe(
-+            'org.gnome.Mutter.DisplayConfig',
-+            'org.freedesktop.DBus.Properties',
-+            'PropertiesChanged',
-+            '/org/gnome/Mutter/DisplayConfig',
-+            'org.gnome.Mutter.DisplayConfig',
-+            Gio.DBusSignalFlags.NONE,
-+            (_connection, _sender, _path, _iface, _signal, params) => {
-+                const mode = params.recursiveUnpack()[1].PowerSaveMode;
-+                if (mode !== undefined)
-+                    this._onScreenPowerChanged(mode <= 0);
-+            });
++        this._monitorManager = global.backend.get_monitor_manager();
++        this._monitorManager.connectObject('notify::power-saving',
++            () => this._syncFingerprint(), this);
 +
          this.connect('destroy', this._onDestroy.bind(this));
      }
  
 +    // Listen for a finger from the moment the screen turns on, behind the clock.
 +    // Not before that: the reader may be in the button that turned it off.
-+    _onScreenPowerChanged(isOn) {
++    _syncFingerprint() {
++        const isOn = !this._monitorManager.power_saving;
 +        if (isOn && Main.screenShield.locked)
 +            this._ensureAuthPrompt();
 +
@@ -246,7 +237,7 @@ Our choice for the tablet, so not for upstream.
              return Clutter.EVENT_PROPAGATE;
  
          const [, keyval, _, unichar] = this._keyController.get_key();
-@@ -810,6 +834,7 @@ export const UnlockDialog = GObject.registerClass({
+@@ -810,6 +825,7 @@ export const UnlockDialog = GObject.registerClass({
              return Clutter.EVENT_PROPAGATE;
  
          this._showPrompt();
@@ -254,7 +245,7 @@ Our choice for the tablet, so not for upstream.
  
          if (GLib.unichar_isgraph(unichar))
              this._authPrompt.startPreemptiveInput(unichar);
-@@ -886,6 +911,9 @@ export const UnlockDialog = GObject.registerClass({
+@@ -886,6 +902,9 @@ export const UnlockDialog = GObject.registerClass({
          if (!this._authPrompt) {
              this._authPrompt = new AuthPrompt.AuthPrompt(this._gdmClient,
                  AuthPrompt.AuthPromptMode.UNLOCK_ONLY);
@@ -264,7 +255,7 @@ Our choice for the tablet, so not for upstream.
              this._authPrompt.connect('failed', this._fail.bind(this));
              this._authPrompt.connect('cancelled', this._fail.bind(this));
              this._authPrompt.connect('reset', this._onReset.bind(this));
-@@ -907,18 +935,15 @@ export const UnlockDialog = GObject.registerClass({
+@@ -907,18 +926,15 @@ export const UnlockDialog = GObject.registerClass({
          this._updateAuthBlocked();
      }
  
@@ -286,7 +277,7 @@ Our choice for the tablet, so not for upstream.
      }
  
      _showClock() {
-@@ -930,7 +955,7 @@ export const UnlockDialog = GObject.registerClass({
+@@ -930,7 +946,7 @@ export const UnlockDialog = GObject.registerClass({
          this._adjustment.ease(0, {
              duration: CROSSFADE_TIME,
              mode: Clutter.AnimationMode.EASE_OUT_QUAD,
@@ -295,7 +286,7 @@ Our choice for the tablet, so not for upstream.
          });
      }
  
-@@ -1087,14 +1112,14 @@ export const UnlockDialog = GObject.registerClass({
+@@ -1087,14 +1103,14 @@ export const UnlockDialog = GObject.registerClass({
              duration,
              onComplete: () => {
                  if (this._activePage === this._clock)
@@ -312,12 +303,3 @@ Our choice for the tablet, so not for upstream.
      }
  
      _onDestroy() {
-@@ -1105,6 +1130,8 @@ export const UnlockDialog = GObject.registerClass({
-             this._idleWatchId = 0;
-         }
- 
-+        Gio.DBus.session.signal_unsubscribe(this._powerSaveId);
-+
-         if (this._gdmClient) {
-             this._gdmClient = null;
-             delete this._gdmClient;

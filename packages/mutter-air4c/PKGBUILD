@@ -1,9 +1,10 @@
-# Arch's mutter (51.2-2) with fixes for the rotation lock and the cover. Goes
-# away once GNOME has them. Update it together with Arch's.
+# Arch's mutter (51.2-2) with fixes for the rotation lock and the cover, and the
+# screen's power for the shell. Goes away once GNOME has them. Update it together
+# with Arch's.
 pkgname=mutter-air4c
 _pkgname=mutter
 pkgver=51.2
-pkgrel=2.1
+pkgrel=2.2
 pkgdesc='Window manager and compositor for GNOME, for the BOOX Note Air 4C'
 arch=(aarch64)
 url=https://gitlab.gnome.org/GNOME/mutter
@@ -27,13 +28,14 @@ source=(git+$url.git#tag=$pkgver
 	git+https://gitlab.gnome.org/GNOME/gvdb.git#commit=b54bc5da25127ef416858a3ad92e57159ff565b3
 	closed-lid-layout.patch
 	lid.patch
-	orientation-lock.patch)
+	orientation-lock.patch
+	power-saving.patch)
 b2sums=(b5d7a1cab2f2b244dd0e5383893dfb0a86652cccf3a3ec004d36636e4bdd9251dc30606ad3cc783c0052850c0d9e7467b537e3b7464de7ebf2d11331e6fd0b53
 	f989bc2ceb52aad3c6a23c439df3bbc672bc11d561a247d19971d30cc85ed5d42295de40f8e55b13404ed32aa44f12307c9f5b470f2e288d1c9c8329255c43bf
-	SKIP SKIP SKIP)
+	SKIP SKIP SKIP SKIP)
 
 prepare() {
-	cat closed-lid-layout.patch lid.patch orientation-lock.patch | patch -d $_pkgname -p1
+	cat closed-lid-layout.patch lid.patch orientation-lock.patch power-saving.patch | patch -d $_pkgname -p1
 }
 
 build() {

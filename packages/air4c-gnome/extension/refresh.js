@@ -16,8 +16,7 @@ const TRIES = 6;
 
 // Full refreshes, which clear the ghosts of earlier images
 export class Refresh {
-    constructor(display, settings) {
-        this._display = display;
+    constructor(settings) {
         this._settings = settings;
         this._file = new PanelFile('refresh');
         this._last = 0;
@@ -26,11 +25,12 @@ export class Refresh {
             if (settings.get_boolean('refresh-on-display-change'))
                 this.request(delay);
         };
-        display.connectObject('changed', () => onDisplayChange(0), this);
         this._monitors = global.backend.get_monitor_manager();
         // Closing the cover also changes the monitors. Wait for the screen to
         // go off, and then skip the refresh.
-        this._monitors.connectObject('monitors-changed', () => onDisplayChange(500), this);
+        this._monitors.connectObject(
+            'monitors-changed', () => onDisplayChange(500),
+            'notify::power-saving', () => onDisplayChange(0), this);
 
         global.workspace_manager.connectObject('active-workspace-changed', () => {
             if (settings.get_boolean('refresh-on-workspace-switch'))
@@ -76,7 +76,7 @@ export class Refresh {
         this._id = GLib.timeout_add_once(GLib.PRIORITY_DEFAULT, wait, () => {
             this._id = 0;
             this._cancel();
-            if (!this._display.on)
+            if (this._monitors.power_saving)
                 return;
             // The panel only refreshes from running video, and that stops
             // while nothing changes.
@@ -141,6 +141,5 @@ export class Refresh {
         Main.screenShield.disconnectObject(this);
         global.workspace_manager.disconnectObject(this);
         this._monitors.disconnectObject(this);
-        this._display.disconnectObject(this);
     }
 }

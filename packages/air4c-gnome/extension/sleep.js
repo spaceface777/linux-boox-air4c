@@ -34,8 +34,8 @@ function wokenByUser() {
 // sleeps later, because that and waking up again take seconds. GNOME itself
 // would sleep at once, but never after it locks on its own.
 export class Sleep {
-    constructor(display) {
-        this._display = display;
+    constructor() {
+        this._monitors = global.backend.get_monitor_manager();
         this._injections = new InjectionManager();
         this._power = new Gio.Settings({schema_id: 'org.gnome.settings-daemon.plugins.power'});
         this._screensaver = new Gio.Settings({schema_id: 'org.gnome.desktop.screensaver'});
@@ -54,7 +54,7 @@ export class Sleep {
                 this._offId = GLib.timeout_add_once(GLib.PRIORITY_DEFAULT, DRAW, () => {
                     this._offId = 0;
                     original.call(Main.screenShield, true);
-                    display.turnOff();
+                    this._monitors.power_saving = true;
                 });
             };
         });
@@ -78,9 +78,9 @@ export class Sleep {
                 this._resuming = false;
                 if (!resuming || wokenByUser()) {
                     original.call(Main.screenShield);
-                    display.turnOn();
+                    this._monitors.power_saving = false;
                 } else {
-                    display.turnOff();
+                    this._monitors.power_saving = true;
                     this._update(BACKGROUND_DELAY);
                 }
             };
@@ -106,11 +106,11 @@ export class Sleep {
                 this._sleep();
         }, this);
 
-        display.connectObject('changed', () => this._update(), this);
+        this._monitors.connectObject('notify::power-saving', () => this._update(), this);
         Main.screenShield.connectObject('locked-changed', () => {
             // Pressed in the middle of unlocking: do not end dark and unlocked.
             if (!Main.screenShield.locked)
-                display.turnOn();
+                this._monitors.power_saving = false;
             this._update();
         }, this);
     }
@@ -133,14 +133,14 @@ export class Sleep {
     }
 
     _pressed() {
-        if (!this._display.on || this._offId)
+        if (this._monitors.power_saving || this._offId)
             this._wake();
         else if (GLib.get_monotonic_time() > this._wokeAt + SAME_PRESS * 1000)
             this._turnOff();
     }
 
     _turnOff() {
-        if (!this._display.on || this._offId)
+        if (this._monitors.power_saving || this._offId)
             return;
         Main.screenShield._dialog?.cancel();
         if (!Main.screenShield.locked)
@@ -148,7 +148,7 @@ export class Sleep {
         else if (!Main.screenShield.active)
             Main.screenShield._setActive(true);
         else
-            this._display.turnOff();
+            this._monitors.power_saving = true;
     }
 
     _wake() {
@@ -164,7 +164,7 @@ export class Sleep {
 
     _update(delay = DELAY) {
         this._cancel();
-        if (this._display.on || !Main.screenShield.locked)
+        if (!this._monitors.power_saving || !Main.screenShield.locked)
             return;
         this._id = GLib.timeout_add_seconds_once(GLib.PRIORITY_DEFAULT, delay, () => {
             this._id = 0;
@@ -198,7 +198,7 @@ export class Sleep {
         this._coverLock.then(lock => lock?.close(null));
         global.backend.disconnectObject(this);
         Main.screenShield.disconnectObject(this);
-        this._display.disconnectObject(this);
+        this._monitors.disconnectObject(this);
         this._loginManager.disconnectObject(this);
         this._injections.clear();
     }

@@ -3,7 +3,6 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {Colours} from './colours.js';
-import {Display} from './display.js';
 import {Frontlight} from './frontlight.js';
 import {Refresh} from './refresh.js';
 import {Shades} from './shades.js';
@@ -16,12 +15,11 @@ export default class Air4C extends Extension {
             ? [Frontlight, Refresh, Shades, Tweaks]
             : [Frontlight, Refresh, Shades, Tweaks, Sleep, Colours];
 
-        this._display = new Display();
         this._features = [];
         for (const Feature of features) {
             // After a GNOME update, lose one feature rather than all of them.
             try {
-                this._features.push(new Feature(this._display, this.getSettings()));
+                this._features.push(new Feature(this.getSettings()));
             } catch (e) {
                 console.error(`Air4C: ${Feature.name} does not work: ${e}`);
             }
@@ -30,7 +28,6 @@ export default class Air4C extends Extension {
 
     disable() {
         this._features.reverse().forEach(feature => feature.destroy());
-        this._display.destroy();
-        this._features = this._display = null;
+        this._features = null;
     }
 }

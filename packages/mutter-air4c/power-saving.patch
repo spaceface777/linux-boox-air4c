@@ -1,0 +1,68 @@
+Let the shell see and change whether the screen is on
+
+It could only do so over D-Bus, from the same process and with a delay. The
+property of the D-Bus interface follows, for the settings daemon. Not proposed
+upstream yet.
+
+--- a/src/backends/meta-monitor-manager.c
++++ b/src/backends/meta-monitor-manager.c
+@@ -75,6 +75,7 @@ enum
+   PROP_PANEL_ORIENTATION_MANAGED,
+   PROP_HAS_BUILTIN_PANEL,
+   PROP_NIGHT_LIGHT_SUPPORTED,
++  PROP_POWER_SAVING,
+ 
+   PROP_LAST
+ };
+@@ -319,6 +320,8 @@ meta_monitor_manager_power_save_mode_changed (MetaMonitorManager        *manager
+     meta_orientation_manager_inhibit_tracking (orientation_manager);
+   else
+     meta_orientation_manager_uninhibit_tracking (orientation_manager);
++
++  g_object_notify_by_pspec (G_OBJECT (manager), obj_props[PROP_POWER_SAVING]);
+ }
+ 
+ gboolean
+@@ -1533,6 +1536,13 @@ meta_monitor_manager_set_property (GObject      *object,
+     case PROP_BACKEND:
+       manager->backend = g_value_get_object (value);
+       break;
++    case PROP_POWER_SAVING:
++      /* This also calls power_save_mode_changed () */
++      meta_dbus_display_config_set_power_save_mode (manager->display_config,
++                                                    g_value_get_boolean (value)
++                                                    ? META_POWER_SAVE_OFF
++                                                    : META_POWER_SAVE_ON);
++      break;
+     case PROP_PANEL_ORIENTATION_MANAGED:
+     case PROP_HAS_BUILTIN_PANEL:
+     case PROP_NIGHT_LIGHT_SUPPORTED:
+@@ -1565,6 +1575,9 @@ meta_monitor_manager_get_property (GObject    *object,
+     case PROP_NIGHT_LIGHT_SUPPORTED:
+       g_value_set_boolean (value, priv->night_light_supported);
+       break;
++    case PROP_POWER_SAVING:
++      g_value_set_boolean (value, meta_monitor_manager_is_power_saving (manager));
++      break;
+     default:
+       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
+     }
+@@ -1668,6 +1681,18 @@ meta_monitor_manager_class_init (MetaMonitorManagerClass *klass)
+                           G_PARAM_EXPLICIT_NOTIFY |
+                           G_PARAM_STATIC_STRINGS);
+ 
++  /**
++   * MetaMonitorManager:power-saving:
++   *
++   * Whether the displays are off to save power
++   */
++  obj_props[PROP_POWER_SAVING] =
++    g_param_spec_boolean ("power-saving", NULL, NULL,
++                          FALSE,
++                          G_PARAM_READWRITE |
++                          G_PARAM_EXPLICIT_NOTIFY |
++                          G_PARAM_STATIC_STRINGS);
++
+   g_object_class_install_properties (object_class, PROP_LAST, obj_props);
+ }
+ 
