@@ -117,25 +117,30 @@ greys() { # FILE: the greys in the middle of the test's grey square, and whether
 		from gi.repository import GdkPixbuf
 		p = GdkPixbuf.Pixbuf.new_from_file(sys.argv[1])
 		data, row, step = p.get_pixels(), p.get_rowstride(), p.get_n_channels()
-		k = p.get_width() / 930
-		dots = [data[y * row + x * step] for y in range(int(450 * k), int(750 * k)) for x in range(int(250 * k), int(550 * k))]
+		w, h = p.get_width(), p.get_height()
+		half = min(w, h) // 6
+		dots = [data[y * row + x * step] for y in range(h // 2 - half, h // 2 + half) for x in range(w // 2 - half, w // 2 + half)]
 		print(sorted(set(dots)), 0.4 < dots.count(255) / len(dots) < 0.6)
 	EOF
 }
-grey_square() { # show a grey square, and take a picture of the screen itself and a screenshot
-	js "globalThis.grey = new imports.gi.St.Widget({style: 'background-color: #808080', x: 200, y: 400, width: 400, height: 400});
+grey_square() { # show a grey square, and take pictures of the screen itself and for recordings, and a screenshot
+	js "globalThis.grey = new imports.gi.St.Widget({style: 'background-color: #808080', x: global.stage.width / 2 - 200, y: global.stage.height / 2 - 200, width: 400, height: 400});
 		Main.uiGroup.add_child(grey)" > /dev/null
 	sleep 1
 	js "const {Gio, Shell} = imports.gi;
-		const [view] = global.stage.peek_stage_views(), screen = view.get_framebuffer().get_texture();
-		const file = Gio.File.new_for_path('/tmp/screen.png').replace(null, false, 0, null);
-		Shell.Screenshot.composite_to_stream(screen, 0, 0, screen.get_width(), screen.get_height(), 1,
-			null, 0, 0, 1, file, () => file.close(null))" > /dev/null
+		const [view] = global.stage.peek_stage_views();
+		for (const [name, buffer] of [['screen', view.get_onscreen()], ['recording', view.get_framebuffer()]]) {
+			const picture = buffer.get_texture();
+			const file = Gio.File.new_for_path('/tmp/' + name + '.png').replace(null, false, 0, null);
+			Shell.Screenshot.composite_to_stream(picture, 0, 0, picture.get_width(), picture.get_height(), 1,
+				null, 0, 0, 1, file, () => file.close(null));
+		}" > /dev/null
 	gdbus call --session -d org.gnome.Shell.Screenshot -o /org/gnome/Shell/Screenshot \
 		-m org.gnome.Shell.Screenshot.Screenshot false false /tmp/screenshot.png > /dev/null
 	sleep 2
 	js "grey.destroy()" > /dev/null
 }
+colours="global.stage.peek_stage_views().every(view => view.has_output_snippet())"
 refreshes() { stat -c %s /sys/bus/i2c/drivers/air4c-tcon/1-0034/refresh; } # how many so far
 quality() { tail -c1 /sys/bus/i2c/drivers/air4c-tcon/1-0034/quality; } # the last order to the panel
 sleeps() { # how often the shell and the settings daemon asked the login manager
@@ -281,7 +286,7 @@ if [ "$MODE" = user ]; then
 	is "locks" "$(js Main.sessionMode.currentMode)" unlock-dialog
 	is "extensions while locked" "$(running)" "$extensions"
 	is "hides the accessibility icon while locked" "$(js "$icon")" false
-	is "enhances colours while locked" "$(js "Main.uiGroup.get_effects().length")" 1
+	is "enhances colours while locked" "$(js "$colours")" true
 	is "lock screen blur" "$(js "[...Main.screenShield._dialog._backgroundGroup].map(w => w.get_effect('blur').radius).join()")" 8
 	js "Main.screenShield._dialog._ensureAuthPrompt()" > /dev/null
 	sleep 1
@@ -412,6 +417,8 @@ if [ "$MODE" = user ]; then
 		IFS=: read -r way turned kept <<< "$want"
 		turn "$way"
 		is "$way: the rotate button turns the screen" "$(rotation)" "$turned"
+		grey_square
+		is "$way: greys are dots" "$(greys /tmp/screen.png)" "[0, 255] True"
 		cover true
 		sleep 1.5
 		is "$way: rotation with the cover closed" "$(rotation)" "$turned"
@@ -434,13 +441,14 @@ if [ "$MODE" = user ]; then
 	sleep 1
 	is "turns back if not kept" "$(rotation)" 0
 
-	is "enhances colours" "$(js "Main.uiGroup.get_effects().length")" 1
+	is "enhances colours" "$(js "$colours")" true
 	grey_square
 	is "greys become black and white dots" "$(greys /tmp/screen.png)" "[0, 255] True"
 	is "screenshots have real greys" "$(greys /tmp/screenshot.png)" "[128] False"
+	is "recordings have real greys" "$(greys /tmp/recording.png)" "[128] False"
 	js "Main.extensionManager.disableExtension('air4c@air4c.local')" > /dev/null
 	sleep 1
-	is "can be turned off" "$(js "Main.uiGroup.get_effects().length + ' ' + !!Main.panel.statusArea['air4c-refresh']")" "0 false"
+	is "can be turned off" "$(js "$colours + ' ' + !!Main.panel.statusArea['air4c-refresh']")" "false false"
 	js "Main.screenShield.lock(false)" > /dev/null
 	sleep 1.6
 	gdbus call --session "${displays[@]:0:4}" -m org.freedesktop.DBus.Properties.Set \
