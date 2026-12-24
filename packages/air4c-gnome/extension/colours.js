@@ -1,17 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import Cogl from 'gi://Cogl';
 import Gio from 'gi://Gio';
+import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 const KEYS = ['black-point', 'white-point', 'gamma', 'contrast', 'saturation'];
 
-// Four thresholds in a number, and four numbers in a vector
-const [, dots] = Gio.File.new_for_uri(import.meta.url).get_parent().get_child('dots.bin').load_contents(null);
-const DOTS = new Uint32Array(dots.slice().buffer).join('u,').replace(/((?:\d+u,){3}\d+)u?/g, 'uvec4($1u)');
-
 const FUNCTIONS = `
-const highp uvec4 DOTS[576] = uvec4[576](${DOTS});
-
 vec3 air4c_transform(vec3 c) {
     c = clamp((c - BLACK_POINT) / max(WHITE_POINT - BLACK_POINT, 0.001), 0.0, 1.0);
     c = pow(c, vec3(1.0 / max(GAMMA, 0.01)));
@@ -25,10 +20,8 @@ vec3 air4c_transform(vec3 c) {
 // the panel is mounted a quarter turn from that ("rotation" in air4c.dts), and
 // Mutter's own buffers count the rows from the top.
 vec3 air4c_dots(vec3 c) {
-    ivec2 p = ivec2(gl_FragCoord.xy) % 96;
-    int i = p.x * 96 + 95 - p.y;
-    highp uint threshold = DOTS[i / 16][i / 4 % 4] >> uint(i % 4 * 8) & 255u;
-    return step(vec3(0.03 + 0.94 * (float(threshold) + 0.5) / 256.0), c);
+    float threshold = texture2D(cogl_sampler1, vec2(-gl_FragCoord.y, gl_FragCoord.x) / 96.0).r;
+    return step(vec3(0.03 + 0.94 * threshold), c);
 }
 `;
 
@@ -39,6 +32,7 @@ export class Colours {
     constructor(settings) {
         this._settings = settings;
         this._snippets = {};
+        this._table = this._loadTable();
         settings.connectObject('changed', () => {
             this._snippets = {};
             this._sync();
@@ -60,6 +54,14 @@ export class Colours {
         this._show(this._snippets[dots] ??= this._snippet(dots));
     }
 
+    _loadTable() {
+        const file = Gio.File.new_for_uri(import.meta.url).get_parent().get_child('dots.bin');
+        const image = St.ImageContent.new_with_preferred_size(96, 96);
+        image.set_bytes(global.stage.context.get_backend().get_cogl_context(),
+            file.load_bytes(null)[0], Cogl.PixelFormat.R_8, 96, 96, 96);
+        return image.get_texture();
+    }
+
     _snippet(dots) {
         const values = KEYS.map(key => `#define ${key.replace('-', '_').toUpperCase()} ` +
             `${(this._settings.get_double(key) / 100).toFixed(4)}\n`);
@@ -71,8 +73,10 @@ export class Colours {
     // Only the E Ink panel needs it. Other screens can come over the network.
     _show(snippet) {
         const panels = this._monitors.get_monitors().filter(m => m.is_builtin()).map(m => m.get_connector());
-        for (const view of global.stage.peek_stage_views())
-            view.set_output_snippet(panels.includes(view.name) ? snippet : null);
+        for (const view of global.stage.peek_stage_views()) {
+            const on = snippet && panels.includes(view.name);
+            view.set_output_snippet(on ? snippet : null, on ? this._table : null);
+        }
     }
 
     destroy() {
