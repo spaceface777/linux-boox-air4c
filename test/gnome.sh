@@ -1,7 +1,8 @@
 #!/bin/bash
 # gnome.sh DIR MODE: starts GNOME Shell with our packages for it from DIR,
-# without a screen. MODE is user, gdm (the login screen) or initial-setup. See
-# Dockerfile for the container options.
+# without a screen. MODE is user, lock or sleep (both with the real
+# settings daemon), gdm (the login screen) or initial-setup. See Dockerfile for
+# the container options.
 set -uo pipefail
 export LANG=C.UTF-8 MODE=$2
 
@@ -35,9 +36,14 @@ if [ "$(id -u)" = 0 ]; then
 	python3 "$(dirname "$0")/gdm.py" "$2" > /tmp/gdm.log 2>&1 &
 	gdbus wait --system --timeout 10 org.gnome.DisplayManager
 	gdbus wait --system --timeout 10 org.freedesktop.login1
-	gdbus call --system -d org.freedesktop.login1 -o /org/freedesktop/login1 -m org.freedesktop.DBus.Mock.AddObject \
-		/org/freedesktop/login1/session/auto org.freedesktop.login1.Session {} \
-		"[('SetBrightness', 'ssu', '', '')]" > /dev/null
+	mock() { # PATH METHOD ARGUMENTS: tell the login manager's stand-in
+		gdbus call --system -d org.freedesktop.login1 -o "/org/freedesktop/login1$1" \
+			-m "org.freedesktop.DBus.Mock.$2" "${@:3}" > /dev/null
+	}
+	mock '' AddMethod org.freedesktop.login1.Manager SuspendWithFlags t '' ''
+	mock '' AddMethod org.freedesktop.login1.Manager GetUser u o 'ret = "/org/freedesktop/login1/user/%d" % args[0]'
+	mock '' AddSession auto seat0 1001 anna true
+	mock /session/auto AddMethod org.freedesktop.login1.Session SetBrightness ssu '' ''
 
 	# The cover, which Mutter asks UPower about
 	python3 -m dbusmock --system --template upower > /tmp/upower.log 2>&1 &
@@ -57,7 +63,11 @@ if [ "$(id -u)" = 0 ]; then
 	useradd -m anna
 	chpasswd <<< anna:right # the login screen hides users without one
 	/usr/lib/accounts-daemon > /tmp/accounts.log 2>&1 &
-	chown anna /sys/bus/i2c/drivers/air4c-tcon/1-0034/quality
+	chown anna /sys/bus/i2c/drivers/air4c-tcon/1-0034/quality /sys/power
+	for irq in 1:pm8941_pwrkey 2:hall 3:pm8xxx_rtc_alarm; do
+		mkdir /sys/kernel/irq/${irq%:*}
+		echo "${irq#*:}" > /sys/kernel/irq/${irq%:*}/actions
+	done
 	install -d -o anna -m700 /run/anna
 	exec su anna -c "XDG_RUNTIME_DIR=/run/anna XDG_SESSION_TYPE=wayland MODE=$2 dbus-run-session bash $0 $1 $2 2> /tmp/session.log"
 fi
@@ -128,11 +138,22 @@ grey_square() { # show a grey square, and take a picture of the screen itself an
 }
 refreshes() { stat -c %s /sys/bus/i2c/drivers/air4c-tcon/1-0034/refresh; } # how many so far
 quality() { tail -c1 /sys/bus/i2c/drivers/air4c-tcon/1-0034/quality; } # the last order to the panel
-sleeps() { grep -c ' Suspend ' /tmp/logind.log; } # how often the login manager was asked
+sleeps() { # how often the shell and the settings daemon asked the login manager
+	echo "$(grep -c ' Suspend ' /tmp/logind.log) $(grep -c ' SuspendWithFlags ' /tmp/logind.log)"
+}
 update() { # NAME PATH PROPERTIES: change properties of one of the stand-ins
 	gdbus call --system -d "$1" -o "$2" -m org.freedesktop.DBus.Mock.UpdateProperties "$1" "$3" > /dev/null
 }
 sensor() { update net.hadess.SensorProxy /net/hadess/SensorProxy "$1"; }
+resume() { # IRQ: suspend, and wake up because of this interrupt
+	local sleeping signal=(gdbus call --system -d org.freedesktop.login1 -o /org/freedesktop/login1
+		-m org.freedesktop.DBus.Mock.EmitSignal org.freedesktop.login1.Manager PrepareForSleep b)
+	for sleeping in true false; do
+		"${signal[@]}" "[<$sleeping>]" > /dev/null
+		sleep 1.5
+		echo "$1" > /sys/power/pm_wakeup_irq
+	done
+}
 cover() { update org.freedesktop.UPower /org/freedesktop/UPower "{'LidIsClosed': <$1>}"; } # is it closed?
 turn() { # ORIENTATION: turn the tablet, and tap the rotate button if it appears
 	sensor "{'AccelerometerOrientation': <'$1'>}"
@@ -161,18 +182,30 @@ power_mode() { # as the settings daemon sees it: 0 is on, and 3 is off
 }
 screen="!global.backend.get_monitor_manager().power_saving"
 
-gnome-shell --headless --virtual-monitor 1860x2480 --unsafe-mode --mode="$MODE" > /tmp/shell.log 2>&1 &
+case $MODE in lock | sleep) shell=user daemon=yes ;; *) shell=$MODE daemon= ;; esac
+if [ $daemon ]; then # the session manager, for the settings daemon
+	python3 -m dbusmock org.gnome.SessionManager /org/gnome/SessionManager org.gnome.SessionManager > /tmp/session-manager.log 2>&1 &
+	gdbus wait --session --timeout 10 org.gnome.SessionManager
+	manager=(gdbus call --session -d org.gnome.SessionManager -o /org/gnome/SessionManager -m)
+	"${manager[@]}" org.freedesktop.DBus.Mock.AddProperties org.gnome.SessionManager \
+		"{'SessionIsActive': <true>, 'InhibitedActions': <uint32 0>}" > /dev/null
+	"${manager[@]}" org.freedesktop.DBus.Mock.AddMethods org.gnome.SessionManager \
+		"[('RegisterClient', 'ss', 'o', 'ret = \"/org/gnome/SessionManager/Client1\"')]" > /dev/null
+	"${manager[@]}" org.freedesktop.DBus.Mock.AddObject /org/gnome/SessionManager/Presence \
+		org.gnome.SessionManager.Presence "{'status': <uint32 0>}" "[]" > /dev/null
+fi
+gnome-shell --headless --virtual-monitor 1860x2480 --unsafe-mode --mode="$shell" > /tmp/shell.log 2>&1 &
 for _ in $(seq 30); do
 	sleep 1
 	[ "$(js 1 2> /dev/null)" != 1 ] || break
 done
 
-is "is running" "$(js Main.sessionMode.currentMode)" "$MODE"
+is "is running" "$(js Main.sessionMode.currentMode)" "$shell"
 is "screen is at 200%" "$(js "global.display.get_monitor_scale(0)")" 2
 case $MODE in
-user) extensions="true true true" features=6 ;;
+user | lock | sleep) extensions="true true true" features=5 ;;
 gdm) extensions="true false false" features=4 ;;
-initial-setup) extensions="true false false" features=6 ;;
+initial-setup) extensions="true false false" features=5 ;;
 esac
 for _ in $(seq 15); do
 	[ "$(running)" != "$extensions" ] || break
@@ -292,27 +325,9 @@ if [ "$MODE" = user ]; then
 	is "desktop is drawn fast again" "$(quality)" 0
 	is "hides the accessibility icon after unlocking" "$(js "$icon")" false
 
-	# The power button (GNOME's settings daemon, which grabs it, is not here) and the cover
+	# The power button. GNOME's settings daemon, which grabs it, is only in the mode power.
 	js "globalThis.button = global.display.grab_accelerator('XF86PowerOff', 0)" > /dev/null
 	power="Main.shellDBusService._emitAcceleratorActivated(button, null, 0)"
-	close="global.backend.emit('lid-is-closed-changed', true)" open="global.backend.emit('lid-is-closed-changed', false)"
-	for by in button cover; do
-		[ $by = button ] && off=$power on=$power || { off=$close on=$open; }
-		js "$off" > /dev/null
-		sleep .3
-		is "$by: the screen is on until the lock screen is drawn" "$(js "$screen")" true
-		sleep 1.5
-		is "$by: locks" "$(js Main.screenShield.locked)" true
-		is "$by: turns the screen off" "$(js "$screen"), $(power_mode)" "false, 3"
-		is "$by: does not fade to black" "$(js "Main.screenShield._shortLightbox.opacity")" 0
-		is "$by: turns the light off" "$(light)" 0
-		js "$on" > /dev/null
-		is "$by: turns the light on at once" "$(light)" 51
-		sleep .3
-		is "$by: turns the screen on" "$(js "$screen"), $(power_mode)" "true, 0"
-		js "Main.screenShield.deactivate(false)" > /dev/null
-		sleep 2
-	done
 
 	# The fingerprint reader, which is in the power button
 	dialog="Main.screenShield._dialog" prompt="Main.screenShield._dialog._authPrompt"
@@ -419,21 +434,6 @@ if [ "$MODE" = user ]; then
 	sleep 1
 	is "turns back if not kept" "$(rotation)" 0
 
-	js "$power" > /dev/null
-	js "Main.screenShield.deactivate(false)" > /dev/null
-	sleep 2
-	is "is not dark after unlocking" "$(js "[$screen, Main.screenShield.locked].join()")" true,false
-	is "the login manager leaves the cover to us" \
-		"$(grep -c 'Inhibit "handle-lid-switch" "GNOME Shell"' /tmp/logind.log)" 1
-	js "$power" > /dev/null
-	sleep 27
-	is "does not sleep at once" "$(sleeps)" 0
-	sleep 6
-	is "sleeps after half a minute" "$(sleeps)" 1
-	js "Main.screenShield._wakeUpScreen()" > /dev/null
-	js "Main.screenShield.deactivate(false)" > /dev/null
-	sleep 2
-
 	is "enhances colours" "$(js "Main.uiGroup.get_effects().length")" 1
 	grey_square
 	is "greys become black and white dots" "$(greys /tmp/screen.png)" "[0, 255] True"
@@ -449,6 +449,194 @@ if [ "$MODE" = user ]; then
 	done
 	sleep 1
 	is "the lock screen listens for a finger without the extension" "$(listens)" yes
+fi
+
+if [ $daemon ]; then
+	touch /tmp/gsd.log
+	for daemon in power media-keys; do
+		/usr/lib/gsd-$daemon >> /tmp/gsd.log 2>&1 &
+	done
+	for _ in $(seq 20); do # until it has the button
+		[ "$(js "global.display.get_keybinding_action(124, 0) > 0")" != true ] || break
+		sleep .5
+	done
+	js "const {Clutter, GLib} = imports.gi, seat = global.stage.context.get_backend().get_default_seat();
+		const keys = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+		const finger = seat.create_virtual_device(Clutter.InputDeviceType.TOUCHSCREEN_DEVICE);
+		globalThis.press = () => [1, 0].forEach(down => keys.notify_key(GLib.get_monotonic_time(), 116, down));
+		globalThis.tap = () => {
+			finger.notify_touch_down(GLib.get_monotonic_time(), 0, 150, 1200);
+			finger.notify_touch_up(GLib.get_monotonic_time(), 0);
+		};" > /dev/null
+	button() { js "press()" > /dev/null; sleep .1; }
+	settings() { # KEY VALUE of the lock screen
+		gsettings set org.gnome.desktop.screensaver "$1" "$2"
+	}
+	power="org.gnome.settings-daemon.plugins.power power-button-action"
+	state() { js "[$screen ? 'on' : 'off', Main.screenShield.locked ? 'locked' : 'unlocked'].join()"; }
+	inhibits() { # what the shell holds back in the login manager
+		gdbus call --system -d org.freedesktop.login1 -o /org/freedesktop/login1 -m org.freedesktop.login1.Manager.ListInhibitors |
+			grep -oP "'\K[\w-]+(?=', 'GNOME Shell', 'GNOME needs to lock)" | sort | paste -sd' '
+	}
+	unlock() { # GNOME may show a message first
+		js "Main.screenShield.deactivate(false)" > /dev/null
+		for _ in $(seq 25); do
+			[ "$(js Main.screenShield.locked)" != false ] || break
+			sleep .2
+		done
+		started=$(starts fingerprint)
+	}
+	started=0
+	listens() { # since it was unlocked, which gdm.py does not notice
+		[ "$(starts fingerprint)" -gt "$started" ] && reader Running | grep -q gdm-fingerprint && echo yes || echo no
+	}
+	sleep 1
+	is "holds back sleep and the cover" "$(inhibits)" "handle-lid-switch sleep"
+fi
+
+if [ "$MODE" = lock ]; then
+	for by in button cover; do
+		[ $by = button ] && { off=button on=button; } || { off="cover true" on="cover false"; }
+		$off
+		sleep .2 # all of this within the second that it draws
+		is "$by: locks at once, and draws the lock screen" "$(inhibits), $(state), $(light)" \
+			"handle-lid-switch sleep, on,locked, 0"
+		sleep 1.2
+		is "$by: turns the screen off after that" "$(state), $(power_mode), $(inhibits)" "off,locked, 3, handle-lid-switch"
+		is "$by: drew the lock screen in 16 shades" "$(quality)" 1
+		$on
+		is "$by: turns the light on at once" "$(light)" 51
+		is "$by: turns the screen on" "$(state), $(power_mode)" "on,locked, 0"
+		is "$by: listens for a finger" "$(listens)" yes
+		unlock
+		is "$by: unlocks" "$(state), $(quality)" "on,unlocked, 0"
+	done
+
+	button
+	sleep .3
+	unlock
+	sleep 1
+	is "unlocks while it draws" "$(state)" on,unlocked
+	button
+	sleep 1.6
+	unlock
+	sleep 1
+	is "is not dark after unlocking" "$(state)" on,unlocked
+
+	button
+	sleep 1.6
+	button
+	sleep 1.2
+	button
+	sleep 1.6
+	is "locked: the button turns the screen off" "$(state), $(light)" "off,locked, 0"
+	js "tap()" > /dev/null
+	sleep .5
+	is "locked: a touch turns the screen on" "$(state), $(light)" "on,locked, 51"
+	cover true
+	sleep 1.6
+	js "Main.screenShield._dialog.emit('wake-up-screen')" > /dev/null
+	is "a message does not turn on the light under the cover" "$(state), $(light)" "off,locked, 0"
+
+	cover false
+	sleep .3
+	js "Main.screenShield.deactivate(false)" > /dev/null
+	cover true
+	sleep 4
+	is "locks when the cover closes while it unlocks" "$(state), $(light)" "off,locked, 0"
+	cover false
+	unlock
+	is "opening the cover does not lock again" "$(state)" on,unlocked
+
+	gdbus call --session -d org.gnome.SessionManager -o /org/gnome/SessionManager/Presence \
+		-m org.freedesktop.DBus.Mock.EmitSignal org.gnome.SessionManager.Presence StatusChanged u "[<uint32 3>]" > /dev/null
+	sleep .5
+	is "idle: locks" "$(state), $(light)" "on,locked, 0"
+	is "idle: does not fade to black" "$(js "Main.screenShield._longLightbox.opacity")" 0
+	sleep 1.2
+	is "idle: turns the screen off" "$(state)" off,locked
+	js "tap()" > /dev/null
+	sleep .5
+	is "idle: a touch turns the screen on" "$(state)" on,locked
+	unlock
+
+	before=$(sleeps)
+	gsettings set $power nothing
+	button
+	sleep .5
+	is "the button can do nothing" "$(state), $(sleeps)" "on,unlocked, $before"
+	gsettings set $power suspend
+	settings lock-enabled false
+	sleep .3
+	is "without locking: the cover is up to the login manager" "$(inhibits)" ""
+	button
+	sleep 1.6
+	is "without locking: the button is up to the settings daemon" "$(state), $(sleeps)" \
+		"on,unlocked, ${before% *} $((${before#* } + 1))"
+	cover true
+	sleep .3
+	is "without locking: the cover does not lock" "$(state)" on,unlocked
+	cover false
+	settings lock-enabled true
+	sleep .3
+fi
+
+if [ "$MODE" = sleep ]; then
+	# Wake-ups. The clock is nobody.
+	clock=3
+	js "globalThis.seen = []; global.backend.get_monitor_manager().connect('notify::power-saving', m => seen.push(m.power_saving))" > /dev/null
+	cover true
+	sleep 1.6
+	before=$(sleeps)
+	js "seen.splice(0)" > /dev/null
+	resume "$clock"
+	is "woken up by nobody: stays dark" "$(state), $(power_mode), $(light), $(listens)" "off,locked, 3, 0, no"
+	is "woken up by nobody: nothing else notices" "$(js "seen.includes(false)")" false
+	sleep 4.5
+	is "woken up by nobody: sleeps again soon" "$(sleeps)" "$((${before% *} + 1)) 0"
+	resume "$clock"
+	cover false
+	sleep .5
+	is "woken up by nobody: opening the cover turns the screen on" "$(state), $(light)" "on,locked, 51"
+	for irq in 1:button 2:cover '9:unknown interrupt' ':nothing known'; do
+		resume "${irq%:*}"
+		is "woken up by ${irq#*:}: turns the screen on" "$(state), $(light), $(listens)" "on,locked, 51, yes"
+		unlock
+	done
+	resume "$clock" &
+	sleep 1.2
+	is "sleep: draws the lock screen first" "$(state), $(inhibits)" "off,locked, handle-lid-switch"
+	wait $!
+	button
+	sleep .5
+	is "woken up by nobody: the button turns the screen on" "$(state)" on,locked
+	unlock
+
+	# Woken up while it draws. The settings daemon does not know that it is locked.
+	before=$(sleeps)
+	sleep 1 # a press this soon would still be the one that woke it up
+	button
+	sleep .4
+	button
+	sleep 1.5
+	is "wakes up while it draws" "$(state), $(light), $(listens)" "on,locked, 51, yes"
+	sleep 27
+	is "stays on for a while" "$(state)" on,locked
+	sleep 4
+	is "turns off later" "$(state)" off,locked
+	sleep 24
+	is "does not sleep at once" "$(sleeps)" "$before"
+	sleep 5
+	is "sleeps after half a minute" "$(sleeps)" "$((${before% *} + 1)) ${before#* }"
+
+	# After switching users, this session must leave the tablet awake.
+	gdbus call --system -d org.freedesktop.login1 -o /org/freedesktop/login1/session/auto \
+		-m org.freedesktop.DBus.Mock.UpdateProperties org.freedesktop.login1.Session "{'Active': <false>}" > /dev/null
+	before=$(sleeps)
+	resume "$clock"
+	sleep 5
+	is "leaves sleeping to the active session" "$(state), $(sleeps)" "off,locked, $before"
+	is "leaves the cover to the active session" "$(inhibits)" ""
 fi
 # D-Bus errors are about the login manager and GDM, which are not real here.
 is "no errors in the log" "$(grep -E 'Air4C:|JS ERROR: [^G]' /tmp/shell.log | head -5)" ""

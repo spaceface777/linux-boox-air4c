@@ -4,7 +4,7 @@
 #   docker run --rm -v "$PWD:/repo" air4c packages/build.sh
 #   docker run --rm -v "$PWD:/repo" air4c make -C boot
 #   docker run --rm -v "$PWD:/repo" air4c test/packages.sh build/packages
-#   docker run --rm -v "$PWD:/repo:ro" --network none --security-opt apparmor=unconfined --tmpfs /sys/class --tmpfs /sys/bus air4c test/gnome.sh build/packages user
+#   docker run --rm -v "$PWD:/repo:ro" --network none --security-opt apparmor=unconfined --tmpfs /sys/class --tmpfs /sys/bus --tmpfs /sys/power --tmpfs /sys/kernel/irq air4c test/gnome.sh build/packages user
 # Only the image steps need mounts. Ask the Docker host for a free loop device.
 #   loop=$(docker run --rm --device /dev/loop-control air4c losetup -f | cut -d' ' -f1)
 #   mounts="--cap-add SYS_ADMIN --device /dev/btrfs-control --device /dev/loop-control --device $loop"

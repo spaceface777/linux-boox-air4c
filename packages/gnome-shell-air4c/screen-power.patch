@@ -1,0 +1,532 @@
+Lock at once, turn the screen off a second later, and suspend after that
+
+GNOME suspends as soon as the power button is pressed or the cover closes, and
+fades to black before the screen goes off. This panel keeps its last picture, so
+it must be the lock screen, and waking up from suspend takes seconds. So the
+button and the cover only lock and turn the screen off, and half a minute later
+the login manager may suspend. After waking up for nobody the screen stays off.
+Without locking, or with another action for the button, all of it is up to GNOME.
+Our choice for the tablet, so not for upstream.
+
+--- a/data/dbus-interfaces/org.freedesktop.login1.Manager.xml
++++ b/data/dbus-interfaces/org.freedesktop.login1.Manager.xml
+@@ -1,5 +1,8 @@
+ <node>
+   <interface name="org.freedesktop.login1.Manager">
++    <method name="Suspend">
++      <arg type="b" direction="in"/>
++    </method>
+     <method name="Inhibit">
+       <arg type="s" direction="in"/>
+       <arg type="s" direction="in"/>
+--- a/js/misc/loginManager.js
++++ b/js/misc/loginManager.js
+@@ -199,9 +199,9 @@ class LoginManagerSystemd extends Signals.EventEmitter {
+         return new SystemdLoginSession(Gio.DBus.system, 'org.freedesktop.login1', objectPath);
+     }
+ 
+-    async inhibit(reason, cancellable) {
++    async inhibit(reason, cancellable, what = 'sleep', mode = 'delay') {
+         const inVariant = new GLib.Variant('(ssss)',
+-            ['sleep', 'GNOME Shell', reason, 'delay']);
++            [what, 'GNOME Shell', reason, mode]);
+         const [outVariant_, fdList] =
+             await this._proxy.call_with_unix_fd_list('Inhibit',
+                 inVariant, 0, -1, null, cancellable);
+@@ -209,6 +209,15 @@ class LoginManagerSystemd extends Signals.EventEmitter {
+         return new GioUnix.InputStream({fd});
+     }
+ 
++    // Respects inhibitors, and never asks for a password
++    async suspend() {
++        try {
++            await this._proxy.SuspendAsync(false);
++        } catch (e) {
++            log(`Not suspending: ${e.message}`);
++        }
++    }
++
+     _prepareForSleep(proxy, sender, [aboutToSuspend]) {
+         this._preparingForSleep = aboutToSuspend;
+         this.emit('prepare-for-sleep', aboutToSuspend);
+@@ -276,4 +285,7 @@ class LoginManagerDummy extends Signals.EventEmitter  {
+     async inhibit() {
+         return null;
+     }
++
++    suspend() {
++    }
+ }
+--- a/js/ui/screenShield.js
++++ b/js/ui/screenShield.js
+@@ -2,6 +2,7 @@ import AccountsService from 'gi://AccountsService';
+ import Clutter from 'gi://Clutter';
+ import Gio from 'gi://Gio';
+ import GLib from 'gi://GLib';
++import GObject from 'gi://GObject';
+ import Graphene from 'gi://Graphene';
+ import Meta from 'gi://Meta';
+ import Shell from 'gi://Shell';
+@@ -28,17 +29,43 @@ const LOCK_DELAY_KEY = 'lock-delay';
+ const LOCKDOWN_SCHEMA = 'org.gnome.desktop.lockdown';
+ const DISABLE_LOCK_KEY = 'disable-lock-screen';
+ 
++const POWER_SCHEMA = 'org.gnome.settings-daemon.plugins.power';
++const POWER_BUTTON_KEY = 'power-button-action';
++
+ const LOCKED_STATE_STR = 'screenShield.locked';
+ 
+ // ScreenShield animation time
+ // - STANDARD_FADE_TIME is used when the session goes idle
+-// - MANUAL_FADE_TIME is used for lowering the shield when asked by the user,
+-//   or when cancelling the dialog
+ // - CURTAIN_SLIDE_TIME is used when raising the shield before unlocking
+ const STANDARD_FADE_TIME = 10000;
+-const MANUAL_FADE_TIME = 300;
+ const CURTAIN_SLIDE_TIME = 300;
+ 
++// The E Ink panel keeps its picture while it is off, so let it draw the lock
++// screen first (in milliseconds)
++const DRAW_TIME = 1000;
++// When to turn the screen off again after waking it up while it was drawing,
++// like the settings daemon does otherwise (in milliseconds)
++const BLANK_TIME = 30000;
++// The button press that turned the screen on may arrive this late (in milliseconds)
++const SAME_PRESS_TIME = 1000;
++// Sleeping and waking up take seconds, so stay ready for a while after the
++// screen went off, but not after waking up for nobody (in seconds)
++const SUSPEND_DELAY = 30;
++const BACKGROUND_SUSPEND_DELAY = 5;
++
++// The interrupts of the power button and the cover
++const USER_WAKE_UPS = ['pm8941_pwrkey', 'hall'];
++
++function wokenByUser() {
++    const read = path => new TextDecoder().decode(GLib.file_get_contents(path)[1]).trim();
++    try {
++        const irq = read('/sys/power/pm_wakeup_irq');
++        return USER_WAKE_UPS.includes(read(`/sys/kernel/irq/${irq}/actions`));
++    } catch {
++        return true; // unknown
++    }
++}
++
+ /**
+  * If you are setting org.gnome.desktop.session.idle-delay directly in dconf,
+  * rather than through System Settings, you also need to set
+@@ -112,6 +139,8 @@ export class ScreenShield extends Signals.EventEmitter {
+         this._lockSettings = new Gio.Settings({schema_id: LOCKDOWN_SCHEMA});
+         this._lockSettings.connect(`changed::${DISABLE_LOCK_KEY}`, this._syncInhibitor.bind(this));
+ 
++        this._powerSettings = new Gio.Settings({schema_id: POWER_SCHEMA});
++
+         this._grab = null;
+         this._isGreeter = false;
+         this._isActive = false;
+@@ -121,20 +150,28 @@ export class ScreenShield extends Signals.EventEmitter {
+         this._activationTime = 0;
+         this._becameActiveId = 0;
+         this._lockTimeoutId = 0;
+-
+-        // The "long" lightbox is used for the longer (20 seconds) fade from session
+-        // to idle status, the "short" is used for quickly fading to black when locking
+-        // manually
++        this._powerDownId = 0;
++        this._powerDownWatchId = 0;
++        this._suspendId = 0;
++        this._asleep = false;
++        this._lidIsClosed = false;
++        this._unlocking = false;
++        this._lockAgain = false;
++        this._wokeAt = -Infinity;
++
++        this._monitorManager = global.backend.get_monitor_manager();
++        this._monitorManager.connect('notify::power-saving',
++            () => this._onPowerSavingChanged());
++        global.backend.connect('lid-is-closed-changed',
++            (_backend, closed) => this._onLidChanged(closed));
++
++        // Blocks input from when the session goes idle until it is locked. It
++        // does not fade to black, which would stay on the panel.
+         this._longLightbox = new Lightbox.Lightbox(Main.uiGroup, {
+             inhibitEvents: true,
+-            fadeFactor: 1,
++            fadeFactor: 0,
+         });
+         this._longLightbox.connect('notify::active', this._onLongLightbox.bind(this));
+-        this._shortLightbox = new Lightbox.Lightbox(Main.uiGroup, {
+-            inhibitEvents: true,
+-            fadeFactor: 1,
+-        });
+-        this._shortLightbox.connect('notify::active', this._onShortLightbox.bind(this));
+ 
+         this.idleMonitor = global.backend.get_core_idle_monitor();
+         this._cursorTracker = global.backend.get_cursor_tracker();
+@@ -160,6 +197,13 @@ export class ScreenShield extends Signals.EventEmitter {
+     }
+ 
+     _setActive(active) {
++        // Never leave the desktop dark
++        if (!active) {
++            this._asleep = false;
++            this._cancelPowerDown();
++            this._monitorManager.power_saving = false;
++        }
++
+         const prevIsActive = this._isActive;
+         this._isActive = active;
+ 
+@@ -178,6 +222,8 @@ export class ScreenShield extends Signals.EventEmitter {
+ 
+         if (this._loginSession)
+             this._loginSession.SetLockedHintAsync(locked).catch(logError);
++
++        this._queueSuspend();
+     }
+ 
+     _activateDialog() {
+@@ -206,6 +252,8 @@ export class ScreenShield extends Signals.EventEmitter {
+     }
+ 
+     async _syncInhibitor() {
++        this._syncLidInhibitor();
++
+         const lockEnabled = this._settings.get_boolean(LOCK_ENABLED_KEY);
+         const lockLocked = this._lockSettings.get_boolean(DISABLE_LOCK_KEY);
+         const inhibit = !!this._loginSession && this._loginSession.Active &&
+@@ -235,16 +283,173 @@ export class ScreenShield extends Signals.EventEmitter {
+         }
+     }
+ 
++    // Without locking, closing the lid is up to the login manager
++    async _syncLidInhibitor() {
++        const inhibit = !!this._loginSession?.Active && this._canLock();
++        if (inhibit === !!this._lidCancellable)
++            return;
++
++        if (!inhibit) {
++            this._lidCancellable.cancel();
++            this._lidCancellable = null;
++            this._lidInhibitor?.close(null);
++            this._lidInhibitor = null;
++            return;
++        }
++
++        const cancellable = this._lidCancellable = new Gio.Cancellable();
++        try {
++            this._lidInhibitor = await this._loginManager.inhibit(
++                _('GNOME needs to lock the screen'),
++                cancellable, 'handle-lid-switch', 'block');
++        } catch (e) {
++            if (!cancellable.is_cancelled())
++                log(`Failed to inhibit the lid switch: ${e.message}`);
++        }
++    }
++
+     _prepareForSleep(loginManager, aboutToSuspend) {
+         if (aboutToSuspend) {
++            this._asleep = true;
++            this._cancelSuspend();
++            if (this._unlocking) {
++                this._lockAgain = this._settings.get_boolean(LOCK_ENABLED_KEY);
++                return;
++            }
+             this._dialog?.cancel();
+             if (this._settings.get_boolean(LOCK_ENABLED_KEY))
+                 this.lock(true);
++            // Being active is what lets the login manager continue
++            if (this._isLocked && !this._isActive)
++                this._queuePowerDown();
++        } else if (this._isLocked && !this._isGreeter && !wokenByUser()) {
++            this._monitorManager.power_saving = true;
++            this._queueSuspend();
+         } else {
+             this._wakeUpScreen();
+         }
+     }
+ 
++    _canLock() {
++        if (Main.sessionMode.isGreeter)
++            return false;
++        return Main.sessionMode.isLocked ||
++            (!!Main.sessionMode.unlockDialog &&
++             this._settings.get_boolean(LOCK_ENABLED_KEY) &&
++             !this._lockSettings.get_boolean(DISABLE_LOCK_KEY));
++    }
++
++    /**
++     * Lock and turn the screen off, or turn it on again. The system only
++     * suspends some time later.
++     *
++     * @returns {boolean} - whether the settings daemon has to ignore the button
++     */
++    handlePowerButton() {
++        if (!this._canLock() ||
++            this._powerSettings.get_string(POWER_BUTTON_KEY) !== 'suspend')
++            return false;
++
++        const sinceWakeUp = (GLib.get_monotonic_time() - this._wokeAt) / 1000;
++        if (this._monitorManager.power_saving || this._powerDownId)
++            this._wakeUpScreen();
++        else if (sinceWakeUp > SAME_PRESS_TIME)
++            this._turnOff();
++        return true;
++    }
++
++    _onLidChanged(closed) {
++        this._lidIsClosed = closed;
++        if (!closed)
++            this._wakeUpScreen();
++        else if (this._canLock())
++            this._turnOff();
++    }
++
++    _turnOff() {
++        if (this._monitorManager.power_saving || this._powerDownId)
++            return;
++
++        // It may take a while, for example until a message was shown
++        if (this._unlocking) {
++            this._lockAgain = true;
++            return;
++        }
++
++        this._dialog?.cancel();
++        if (this._isLocked)
++            this._queuePowerDown();
++        else
++            this.lock(false);
++    }
++
++    _queuePowerDown() {
++        this._cancelPowerDown();
++        this.emit('going-dark');
++        this._powerDownId = GLib.timeout_add_once(GLib.PRIORITY_DEFAULT, DRAW_TIME, () => {
++            this._powerDownId = 0;
++            this._powerDown();
++        });
++        GLib.Source.set_name_by_id(this._powerDownId, '[gnome-shell] this._powerDown');
++    }
++
++    _powerDown() {
++        this._cancelPowerDown();
++        // The settings daemon turns the screen off too, but only if it thinks
++        // that the screen is on, and the same goes for turning it on again
++        this._setActive(true);
++        this._monitorManager.power_saving = true;
++        this._watchUserActivity();
++    }
++
++    _cancelPowerDown() {
++        if (this._powerDownId)
++            GLib.source_remove(this._powerDownId);
++        this._powerDownId = 0;
++        if (this._powerDownWatchId)
++            this.idleMonitor.remove_watch(this._powerDownWatchId);
++        this._powerDownWatchId = 0;
++    }
++
++    _onPowerSavingChanged() {
++        if (!this._monitorManager.power_saving) {
++            // The settings daemon turns the screen on whenever the system
++            // resumes, even if nobody is there. Nobody else should notice.
++            if (this._asleep) {
++                GObject.signal_stop_emission_by_name(this._monitorManager,
++                    'notify::power-saving');
++                this._monitorManager.power_saving = true;
++                return;
++            }
++            this._wokeAt = GLib.get_monotonic_time();
++        }
++        this._queueSuspend();
++    }
++
++    _queueSuspend() {
++        this._cancelSuspend();
++        if (!this._monitorManager.power_saving || !this._isLocked ||
++            this._isGreeter || this._loginManager.preparingForSleep)
++            return;
++
++        this._suspendId = GLib.timeout_add_seconds_once(GLib.PRIORITY_DEFAULT,
++            this._asleep ? BACKGROUND_SUSPEND_DELAY : SUSPEND_DELAY, () => {
++                this._suspendId = 0;
++                this._asleep = false;
++                this._watchUserActivity();
++                // Somebody else may use the system after switching users
++                if (this._loginSession?.Active ?? true)
++                    this._loginManager.suspend();
++            });
++        GLib.Source.set_name_by_id(this._suspendId, '[gnome-shell] this._loginManager.suspend');
++    }
++
++    _cancelSuspend() {
++        if (this._suspendId)
++            GLib.source_remove(this._suspendId);
++        this._suspendId = 0;
++    }
++
+     _onStatusChanged(status) {
+         if (status !== GnomeSession.PresenceStatus.IDLE)
+             return;
+@@ -283,7 +488,10 @@ export class ScreenShield extends Signals.EventEmitter {
+     _activateFade(lightbox, time) {
+         Main.uiGroup.set_child_above_sibling(lightbox, null);
+         lightbox.lightOn(time);
++        this._watchUserActivity();
++    }
+ 
++    _watchUserActivity() {
+         if (this._becameActiveId === 0)
+             this._becameActiveId = this.idleMonitor.add_user_active_watch(this._onUserBecameActive.bind(this));
+     }
+@@ -308,7 +516,8 @@ export class ScreenShield extends Signals.EventEmitter {
+ 
+         if (this._isLocked) {
+             this._longLightbox.lightOff();
+-            this._shortLightbox.lightOff();
++            if (!this._asleep)
++                this._monitorManager.power_saving = false;
+         } else {
+             this.deactivate(false);
+         }
+@@ -319,11 +528,6 @@ export class ScreenShield extends Signals.EventEmitter {
+             this.activate(false);
+     }
+ 
+-    _onShortLightbox(lightBox) {
+-        if (lightBox.active)
+-            this._setActive(true);
+-    }
+-
+     showDialog() {
+         this._becomeModal();
+         this.actor.show();
+@@ -421,8 +625,10 @@ export class ScreenShield extends Signals.EventEmitter {
+             }
+ 
+             this._dialog.connect('failed', this._onUnlockFailed.bind(this));
+-            this._wakeUpScreenId = this._dialog.connect(
+-                'wake-up-screen', this._wakeUpScreen.bind(this));
++            this._wakeUpScreenId = this._dialog.connect('wake-up-screen', () => {
++                if (!this._asleep && !this._lidIsClosed)
++                    this._wakeUpScreen();
++            });
+         }
+ 
+         this._dialog.allowCancel = allowCancel;
+@@ -472,13 +678,13 @@ export class ScreenShield extends Signals.EventEmitter {
+                 duration: Overview.ANIMATION_TIME,
+                 mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+                 onComplete: () => {
+-                    this._lockScreenShown({fadeToBlack, animateFade: true});
++                    this._lockScreenShown({fadeToBlack});
+                 },
+             });
+         } else {
+             this._lockDialogGroup.translation_y = 0;
+             this._lockDialogGroup.opacity = 255;
+-            this._lockScreenShown({fadeToBlack, animateFade: false});
++            this._lockScreenShown({fadeToBlack});
+         }
+ 
+         if (this._isGreeter)
+@@ -492,28 +698,30 @@ export class ScreenShield extends Signals.EventEmitter {
+ 
+         this._lockScreenState = MessageTray.State.SHOWN;
+ 
+-        if (params.fadeToBlack && params.animateFade) {
+-            // Take a beat
+-
+-            const id = GLib.timeout_add_once(GLib.PRIORITY_DEFAULT, MANUAL_FADE_TIME, () => {
+-                this._activateFade(this._shortLightbox, MANUAL_FADE_TIME);
+-            });
+-            GLib.Source.set_name_by_id(id, '[gnome-shell] this._activateFade');
+-        } else {
+-            if (params.fadeToBlack)
+-                this._activateFade(this._shortLightbox, 0);
+-
++        if (params.fadeToBlack)
++            this._queuePowerDown();
++        else
+             this._setActive(true);
+-        }
+ 
+         this.emit('lock-screen-shown');
+     }
+ 
+     _wakeUpScreen() {
+-        if (!this.active)
+-            return; // already woken up, or not yet asleep
+-        this._onUserBecameActive();
+-        this.emit('wake-up-screen');
++        this._asleep = false;
++        this._lockAgain = false;
++        if (this._powerDownId) {
++            // The settings daemon only does this for an active screensaver
++            this._cancelPowerDown();
++            this._powerDownWatchId = this.idleMonitor.add_idle_watch(BLANK_TIME,
++                () => this._powerDown());
++            this._onUserBecameActive();
++            this.emit('wake-up-screen');
++            this._dialog?.syncFingerprint?.();
++        } else if (this.active) {
++            this._onUserBecameActive();
++            this.emit('wake-up-screen');
++        }
++        this._monitorManager.power_saving = false;
+     }
+ 
+     get locked() {
+@@ -539,6 +747,10 @@ export class ScreenShield extends Signals.EventEmitter {
+             return;
+         }
+ 
++        this._cancelPowerDown();
++        this._unlocking = !this._isGreeter;
++        this._lockAgain = false;
++
+         if (this._dialog)
+             this._dialog.finish(() => this._continueDeactivate(animate));
+         else
+@@ -575,7 +787,6 @@ export class ScreenShield extends Signals.EventEmitter {
+         }
+ 
+         this._longLightbox.lightOff();
+-        this._shortLightbox.lightOff();
+ 
+         const {reducedMotion} = St.Settings.get();
+         const useMotion = reducedMotion !== St.ReducedMotion.REDUCE;
+@@ -614,6 +825,10 @@ export class ScreenShield extends Signals.EventEmitter {
+         this._setActive(false);
+         this._setLocked(false);
+         global.set_runtime_state(LOCKED_STATE_STR, null);
++
++        this._unlocking = false;
++        if (this._lockAgain)
++            this._turnOff();
+     }
+ 
+     activate(animate) {
+--- a/js/ui/shellDBus.js
++++ b/js/ui/shellDBus.js
+@@ -14,6 +14,8 @@ import {loadInterfaceXML} from '../misc/fileUtils.js';
+ import {DBusSenderChecker} from '../misc/util.js';
+ import {ControlsState} from './overviewControls.js';
+ 
++const POWER_BUTTON_KEYCODE = 124;
++
+ const GnomeShellIface = loadInterfaceXML('org.gnome.Shell');
+ const GnomeShellExtensionsIface = loadInterfaceXML('org.gnome.Shell.Extensions');
+ const ScreenSaverIface = loadInterfaceXML('org.gnome.ScreenSaver');
+@@ -306,6 +308,11 @@ export class GnomeShell {
+     }
+ 
+     _emitAcceleratorActivated(action, device, timestamp) {
++        // The settings daemon grabs the power button, and would suspend at once
++        if (action === global.display.get_keybinding_action(POWER_BUTTON_KEYCODE, 0) &&
++            Main.screenShield?.handlePowerButton())
++            return;
++
+         this._emitAcceleratorSignal(
+             'AcceleratorActivated', action, device, timestamp);
+     }

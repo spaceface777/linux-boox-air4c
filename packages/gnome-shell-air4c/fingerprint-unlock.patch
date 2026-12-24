@@ -213,14 +213,14 @@ Our choice for the tablet, so not for upstream.
  
 +        this._monitorManager = global.backend.get_monitor_manager();
 +        this._monitorManager.connectObject('notify::power-saving',
-+            () => this._syncFingerprint(), this);
++            () => this.syncFingerprint(), this);
 +
          this.connect('destroy', this._onDestroy.bind(this));
      }
  
 +    // Listen for a finger from the moment the screen turns on, behind the clock.
 +    // Not before that: the reader may be in the button that turned it off.
-+    _syncFingerprint() {
++    syncFingerprint() {
 +        const isOn = !this._monitorManager.power_saving;
 +        if (isOn && Main.screenShield.locked)
 +            this._ensureAuthPrompt();

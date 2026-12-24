@@ -54,14 +54,15 @@ export class Frontlight {
         this._monitors.connectObject('notify::power-saving', () => this._displayChanged(), this);
         if (!Main.sessionMode.isGreeter) {
             Main.screenShield.connectObject(
-                'locked-changed', () => this._hold(Main.screenShield.locked),
+                'going-dark', () => this._hold(),
                 'wake-up-screen', () => this._wake(), this);
         }
     }
 
-    // Locked: off at once, and until somebody wakes the screen.
-    _hold(held) {
-        this._held = held;
+    // Off at once, although the panel still draws the lock screen, and until
+    // somebody wakes the screen.
+    _hold() {
+        this._held = true;
         this._wasOff = this._monitors.power_saving;
         this._sync();
     }
@@ -94,9 +95,10 @@ export class Frontlight {
     _sync() {
         this._warm.forget();
         this._white.forget();
-        // GNOME skips updates while it is busy, but this one must not wait.
-        if (this._held)
-            this._mix(0);
+        // GNOME skips updates while it is busy, but this one must not wait. And
+        // it does nothing without a screen that it can dim.
+        if (this._held || !this._scale)
+            this._mix(this._position);
         else
             this._manager._sync({showOSD: false});
     }

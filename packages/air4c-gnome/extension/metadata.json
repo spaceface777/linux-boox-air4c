@@ -1,7 +1,7 @@
 {
   "uuid": "air4c@air4c.local",
   "name": "BOOX Note Air 4C",
-  "description": "Frontlight, E Ink refresh, lock screen, sleep and colours for the BOOX Note Air 4C.",
+  "description": "Frontlight, E Ink refresh, lock screen and colours for the BOOX Note Air 4C.",
   "shell-version": ["51"],
   "session-modes": ["user", "unlock-dialog", "gdm", "initial-setup"],
   "settings-schema": "org.gnome.shell.extensions.air4c"

@@ -6,14 +6,13 @@ import {Colours} from './colours.js';
 import {Frontlight} from './frontlight.js';
 import {Refresh} from './refresh.js';
 import {Shades} from './shades.js';
-import {Sleep} from './sleep.js';
 import {Tweaks} from './tweaks.js';
 
 export default class Air4C extends Extension {
     enable() {
         const features = Main.sessionMode.isGreeter
             ? [Frontlight, Refresh, Shades, Tweaks]
-            : [Frontlight, Refresh, Shades, Tweaks, Sleep, Colours];
+            : [Frontlight, Refresh, Shades, Tweaks, Colours];
 
         this._features = [];
         for (const Feature of features) {

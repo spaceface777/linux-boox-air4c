@@ -52,6 +52,9 @@ for part in boot/{Image,air4c.dtb,cmdline} \
 	usr/lib/modules/[^/]*-air4c/kernel/.*/{ath10k_snoc,qcom_q6v5_pas,fastrpc,air4c_qsee}.ko.zst; do
 	check "kernel: has ${part##*/}" grep -qx "$part" <<< "$kernel"
 done
+# The lock screen needs it, and it only comes with CONFIG_PM_DEBUG.
+check "kernel: tells what woke the tablet" \
+	grep -c pm_wakeup_irq <(bsdtar -xOf linux-air4c-[0-9]*.pkg.tar.* boot/Image)
 check "kernel: no links to the build folder" none < <(grep -E '/(build|source)$' <<< "$kernel")
 
 registry=usr/share/qcom/sm6350/Onyx/Air4C/sensors/registry
