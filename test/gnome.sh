@@ -139,7 +139,7 @@ grey_square() { # show a grey square, and take a picture of the screen itself an
 refreshes() { stat -c %s /sys/bus/i2c/drivers/air4c-tcon/1-0034/refresh; } # how many so far
 quality() { tail -c1 /sys/bus/i2c/drivers/air4c-tcon/1-0034/quality; } # the last order to the panel
 sleeps() { # how often the shell and the settings daemon asked the login manager
-	echo "$(grep -c ' Suspend ' /tmp/logind.log) $(grep -c ' SuspendWithFlags ' /tmp/logind.log)"
+	echo "$(grep -cE '^[0-9.]+ Suspend (True|False)' /tmp/logind.log) $(grep -cE '^[0-9.]+ SuspendWithFlags ' /tmp/logind.log)"
 }
 update() { # NAME PATH PROPERTIES: change properties of one of the stand-ins
 	gdbus call --system -d "$1" -o "$2" -m org.freedesktop.DBus.Mock.UpdateProperties "$1" "$3" > /dev/null
@@ -442,13 +442,16 @@ if [ "$MODE" = user ]; then
 	sleep 1
 	is "can be turned off" "$(js "Main.uiGroup.get_effects().length + ' ' + !!Main.panel.statusArea['air4c-refresh']")" "0 false"
 	js "Main.screenShield.lock(false)" > /dev/null
-	for mode in 3 0; do # the screen turns off and on
-		sleep 1
-		gdbus call --session "${displays[@]:0:4}" -m org.freedesktop.DBus.Properties.Set \
-			org.gnome.Mutter.DisplayConfig PowerSaveMode "<$mode>" > /dev/null
-	done
-	sleep 1
-	is "the lock screen listens for a finger without the extension" "$(listens)" yes
+	sleep 1.6
+	gdbus call --session "${displays[@]:0:4}" -m org.freedesktop.DBus.Properties.Set \
+		org.gnome.Mutter.DisplayConfig PowerSaveMode "<0>" > /dev/null
+	sleep .3
+	is "nobody else can turn on the lock screen" "$(js "$screen"), $(power_mode)" "false, 3"
+	before=$(starts fingerprint)
+	js "for (const state of [1, 0]) keys.notify_keyval(imports.gi.GLib.get_monotonic_time(), imports.gi.Clutter.KEY_Shift_L, state)" > /dev/null
+	sleep .5
+	is "the lock screen listens for a finger without the extension" \
+		"$(js "$screen"), $(($(starts fingerprint) > before)), $(listens)" "true, 1, yes"
 fi
 
 if [ $daemon ]; then
@@ -463,12 +466,16 @@ if [ $daemon ]; then
 	js "const {Clutter, GLib} = imports.gi, seat = global.stage.context.get_backend().get_default_seat();
 		const keys = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
 		const finger = seat.create_virtual_device(Clutter.InputDeviceType.TOUCHSCREEN_DEVICE);
-		globalThis.press = () => [1, 0].forEach(down => keys.notify_key(GLib.get_monotonic_time(), 116, down));
+		globalThis.press = (key = 116) => [1, 0].forEach(down => keys.notify_key(GLib.get_monotonic_time(), key, down));
 		globalThis.tap = () => {
 			finger.notify_touch_down(GLib.get_monotonic_time(), 0, 150, 1200);
 			finger.notify_touch_up(GLib.get_monotonic_time(), 0);
 		};" > /dev/null
 	button() { js "press()" > /dev/null; sleep .1; }
+	idle() { # the session manager says that nobody is there
+		gdbus call --session -d org.gnome.SessionManager -o /org/gnome/SessionManager/Presence \
+			-m org.freedesktop.DBus.Mock.EmitSignal org.gnome.SessionManager.Presence StatusChanged u "[<uint32 3>]" > /dev/null
+	}
 	settings() { # KEY VALUE of the lock screen
 		gsettings set org.gnome.desktop.screensaver "$1" "$2"
 	}
@@ -486,6 +493,14 @@ if [ $daemon ]; then
 		done
 		started=$(starts fingerprint)
 	}
+	hold_unlock() { # start to unlock, but only finish with finish_unlock
+		js "globalThis.finish = []; Main.screenShield._dialog.finish = done => finish.push(done);
+			Main.screenShield.deactivate(false)" > /dev/null
+	}
+	finish_unlock() { js "finish.forEach(done => done())" > /dev/null; sleep 1.5; }
+	type_half() { js "$dialog._showPrompt(); $dialog._authPrompt._entry.text = 'half'" > /dev/null; }
+	typed() { js "[$dialog._authPrompt?._entry.text ?? '', $dialog._activePage === $dialog._clock ? 'clock' : 'prompt'].join()"; }
+	dialog="Main.screenShield._dialog"
 	started=0
 	listens() { # since it was unlocked, which gdm.py does not notice
 		[ "$(starts fingerprint)" -gt "$started" ] && reader Running | grep -q gdm-fingerprint && echo yes || echo no
@@ -548,8 +563,64 @@ if [ "$MODE" = lock ]; then
 	unlock
 	is "opening the cover does not lock again" "$(state)" on,unlocked
 
-	gdbus call --session -d org.gnome.SessionManager -o /org/gnome/SessionManager/Presence \
-		-m org.freedesktop.DBus.Mock.EmitSignal org.gnome.SessionManager.Presence StatusChanged u "[<uint32 3>]" > /dev/null
+	button
+	sleep 1.6
+	button
+	hold_unlock
+	cover true
+	sleep .3
+	cover false
+	finish_unlock
+	is "the cover closes and opens while it unlocks: locked, but on" "$(state), $(light)" "on,locked, 51"
+	hold_unlock
+	js "Main.screenShield.deactivate(false)" > /dev/null
+	cover true
+	sleep .3
+	cover false
+	finish_unlock
+	is "the same when asked twice to unlock" "$(state)" on,locked
+	for bus in "--system -d org.freedesktop.login1 -o /org/freedesktop/login1/session/auto -m org.freedesktop.login1.Session.Lock" \
+		"--session -d org.gnome.Shell.ScreenShield -o /org/gnome/ScreenSaver -m org.gnome.ScreenSaver.Lock"; do
+		hold_unlock
+		gdbus call $bus > /dev/null
+		sleep .3
+		finish_unlock
+		is "asked to lock while it unlocks: ${bus##* }" "$(state)" on,locked
+	done
+	sleep 1
+	button
+	sleep 1.6
+	hold_unlock
+	cover true
+	sleep .3
+	finish_unlock
+	is "the cover closes while it unlocks with the screen off" "$(state), $(light)" "off,locked, 0"
+	cover false
+	unlock
+	sleep 1 # a press this soon would still be the one that woke it up
+
+	button
+	js "tap()" > /dev/null
+	sleep 1.6
+	is "a touch while it draws keeps the screen on" "$(state), $(light), $(listens)" "on,locked, 51, yes"
+	unlock
+	button
+	js "press(35)" > /dev/null # h
+	sleep 1.6
+	is "a key while it draws keeps the screen on" "$(state), $(typed)" "on,locked, h,prompt"
+	button
+	sleep 1.6
+	is "the button forgets what was typed" "$(state), $(typed)" "off,locked, ,clock"
+	button
+	sleep .5
+	cover true
+	js "tap()" > /dev/null
+	sleep 1.6
+	is "the closing cover may touch the screen" "$(state)" off,locked
+	cover false
+	unlock
+
+	idle
 	sleep .5
 	is "idle: locks" "$(state), $(light)" "on,locked, 0"
 	is "idle: does not fade to black" "$(js "Main.screenShield._longLightbox.opacity")" 0
@@ -558,6 +629,12 @@ if [ "$MODE" = lock ]; then
 	js "tap()" > /dev/null
 	sleep .5
 	is "idle: a touch turns the screen on" "$(state)" on,locked
+	unlock
+	idle
+	sleep .3
+	js "tap()" > /dev/null
+	sleep 1.5
+	is "idle: a touch while it draws keeps the screen on" "$(state), $(light)" "on,locked, 51"
 	unlock
 
 	before=$(sleeps)
@@ -577,8 +654,43 @@ if [ "$MODE" = lock ]; then
 	sleep .3
 	is "without locking: the cover does not lock" "$(state)" on,unlocked
 	cover false
+	idle
+	sleep 1.6
+	is "without locking, idle: the screen turns off" "$(state)" off,unlocked
+	is "without locking, idle: the cover is up to the login manager" "$(inhibits)" ""
+	js "tap()" > /dev/null
+	sleep .5
+	is "without locking, idle: a touch turns the screen on" "$(state)" on,unlocked
+	js "Main.screenShield.lock(false)" > /dev/null
+	sleep 1.6
+	unlock
+	sleep .5
+	is "without locking, but locked by hand: the cover is up to the login manager" "$(inhibits)" ""
 	settings lock-enabled true
+
+	settings lock-delay 60
+	idle
+	sleep 1.6
+	is "locking later: the screen turns off first" "$(state)" off,unlocked
+	js "tap()" > /dev/null
+	sleep 1
+	is "locking later: a touch shows the desktop" "$(state)" on,unlocked
+	idle
+	sleep 1.6
+	cover true
 	sleep .3
+	is "locking later: the cover locks at once" "$(state)" off,locked
+	cover false
+	sleep .5
+	is "locking later: opening the cover does not unlock" "$(state)" on,locked
+	settings lock-delay 0
+
+	type_half
+	js "tap()" > /dev/null
+	is "a half-typed password" "$(typed)" half,prompt
+	sleep 32
+	is "turns off after half a minute" "$(state)" off,locked
+	is "turning off forgets a half-typed password" "$(typed)" ,clock
 fi
 
 if [ "$MODE" = sleep ]; then
@@ -603,6 +715,14 @@ if [ "$MODE" = sleep ]; then
 		is "woken up by ${irq#*:}: turns the screen on" "$(state), $(light), $(listens)" "on,locked, 51, yes"
 		unlock
 	done
+	button
+	sleep 1.6
+	button
+	hold_unlock
+	resume 1
+	finish_unlock
+	is "sleeps while it unlocks: stays locked" "$(state)" on,locked
+	unlock
 	resume "$clock" &
 	sleep 1.2
 	is "sleep: draws the lock screen first" "$(state), $(inhibits)" "off,locked, handle-lid-switch"
@@ -610,6 +730,13 @@ if [ "$MODE" = sleep ]; then
 	button
 	sleep .5
 	is "woken up by nobody: the button turns the screen on" "$(state)" on,locked
+	before=$(sleeps)
+	resume "$clock"
+	js "tap()" > /dev/null
+	sleep .5
+	is "woken up by nobody: a touch turns the screen on" "$(state), $(light)" "on,locked, 51"
+	sleep 5
+	is "woken up by nobody: does not sleep after a touch" "$(sleeps)" "$before"
 	unlock
 
 	# Woken up while it draws. The settings daemon does not know that it is locked.
@@ -620,14 +747,25 @@ if [ "$MODE" = sleep ]; then
 	button
 	sleep 1.5
 	is "wakes up while it draws" "$(state), $(light), $(listens)" "on,locked, 51, yes"
+	type_half
 	sleep 27
 	is "stays on for a while" "$(state)" on,locked
 	sleep 4
 	is "turns off later" "$(state)" off,locked
+	is "turning off later forgets a half-typed password" "$(typed)" ,clock
+	gdbus call --system -d org.freedesktop.login1 -o /org/freedesktop/login1 \
+		-m org.freedesktop.DBus.Mock.AddMethod org.freedesktop.login1.Manager Suspend b '' \
+		'raise dbus.exceptions.DBusException("There is an inhibitor")' > /dev/null
 	sleep 24
 	is "does not sleep at once" "$(sleeps)" "$before"
 	sleep 5
 	is "sleeps after half a minute" "$(sleeps)" "$((${before% *} + 1)) ${before#* }"
+	is "not allowed to sleep: stays dark" "$(state), $(grep -c 'Not suspending: .*inhibitor' /tmp/shell.log)" "off,locked, 1"
+	js "tap()" > /dev/null
+	sleep .5
+	is "not allowed to sleep: a touch turns the screen on" "$(state), $(light)" "on,locked, 51"
+	button
+	sleep 1.6
 
 	# After switching users, this session must leave the tablet awake.
 	gdbus call --system -d org.freedesktop.login1 -o /org/freedesktop/login1/session/auto \

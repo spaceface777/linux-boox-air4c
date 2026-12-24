@@ -5,7 +5,7 @@
 pkgname=gnome-shell-air4c
 _pkgname=gnome-shell
 pkgver=51.2
-pkgrel=1.3
+pkgrel=1.5
 pkgdesc='Next generation desktop shell, for the BOOX Note Air 4C'
 arch=(aarch64)
 url=https://gitlab.gnome.org/GNOME/gnome-shell
@@ -53,6 +53,6 @@ build() {
 package() {
 	# Tells whether the screen is on. Not needed to build, where pacman could not
 	# replace Arch's.
-	depends+=('mutter-air4c>=51.2-2.2')
+	depends+=('mutter-air4c>=51.2-2.3')
 	meson install -C build --no-rebuild --destdir "$pkgdir"
 }
