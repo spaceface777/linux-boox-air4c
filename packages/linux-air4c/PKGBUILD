@@ -1,7 +1,7 @@
 # The kernel from ../../kernel. The boot kernel starts it from /boot.
 pkgname=linux-air4c
 pkgver=7.4
-pkgrel=7
+pkgrel=8
 pkgdesc='Linux for the BOOX Note Air 4C'
 arch=(aarch64)
 url=https://www.kernel.org

@@ -30,10 +30,13 @@
 #define REG_DISPLAY_MODE	0x06	/* 1: refresh on its own when the image changes */
 #define REG_UI_MODE		0x07	/* 0x15: draw the changes in 16 shades */
 #define REG_DEBOUNCE		0x10	/* 4 after power-on */
-#define REG_PM_STATE		0x20	/* 0: standby */
+#define REG_PM_STATE		0x20	/* 0 or 1: asleep */
 
-#define STANDBY_DELAY_MS	500	/* from the end of the video to standby */
-#define STANDBY_MIN_MS		2000	/* before the supplies may go off */
+#define OFF_DELAY_MS		500	/* from the end of the video to standby */
+#define CLEAN_UP_MS		100	/* from "asleep" to power-off */
+#define REST_MS			200	/* from power-off to power-on */
+#define ON_MIN_MS		5000	/* from power-on to standby */
+#define ON_MIN_SUSPEND_MS	1000	/* the same if the system wants to sleep */
 #define UNUSED_MS		10000	/* started after a wake-up that needs no screen */
 
 struct air4c {
@@ -51,8 +54,9 @@ struct air4c {
 	bool wanted;	/* the screen is on or about to be */
 	bool video;
 	bool quality;
-	bool in_standby;
-	unsigned long off_at;	/* time of the next step of off_work */
+	unsigned long on_since;
+	ktime_t off_since;
+	unsigned long off_at;	/* before this, suspend has to wait */
 	struct delayed_work off_work;
 	struct work_struct on_work;
 };
@@ -62,8 +66,20 @@ static struct air4c *to_air4c(struct drm_panel *panel)
 	return container_of(panel, struct air4c, panel);
 }
 
+/*
+ * The image stays. The vendor's driver also cuts the power right after the TCON
+ * has fallen asleep.
+ */
 static void air4c_power_off(struct air4c *p)
 {
+	int state;
+
+	gpiod_set_value_cansleep(p->standby, 1);
+	msleep(60);
+	read_poll_timeout(i2c_smbus_read_byte_data, state, state <= 1, 10000,
+			  500000, false, p->client, REG_PM_STATE);
+	msleep(CLEAN_UP_MS);
+
 	gpiod_set_value_cansleep(p->reset, 1);
 	fsleep(1000);
 	gpiod_set_value_cansleep(p->core, 0);
@@ -72,17 +88,21 @@ static void air4c_power_off(struct air4c *p)
 	fsleep(1000);
 	regulator_bulk_disable(ARRAY_SIZE(p->supplies), p->supplies);
 	p->powered = false;
-	p->in_standby = false;
+	p->off_since = ktime_get_boottime();
 }
 
 static int air4c_power_on(struct air4c *p)
 {
+	s64 off_ms = ktime_ms_delta(ktime_get_boottime(), p->off_since);
 	int done, ret;
 
+	if (off_ms < REST_MS)
+		msleep(REST_MS - off_ms);
 	ret = regulator_bulk_enable(ARRAY_SIZE(p->supplies), p->supplies);
 	if (ret)
 		return ret;
 	p->powered = true;
+	p->on_since = jiffies;
 
 	fsleep(1000);
 	gpiod_direction_output(p->reset, 1);
@@ -110,13 +130,20 @@ static int air4c_power_on(struct air4c *p)
 }
 
 /*
- * Standby and power-off need seconds. They run in the background, so that the
- * screen can come back at once. The image stays all the time.
+ * Switching off runs in the background, so that the screen can come back at
+ * once. Going to standby again within 0.6 s crashed the TCON in the vendor's
+ * driver, and there is no need to do it often.
  */
-static void air4c_next_step(struct air4c *p, unsigned int ms)
+static void air4c_off_later(struct air4c *p, unsigned int ms)
 {
-	p->off_at = jiffies + msecs_to_jiffies(ms);
-	queue_delayed_work(system_freezable_wq, &p->off_work, msecs_to_jiffies(ms));
+	unsigned long at = jiffies + msecs_to_jiffies(ms);
+	unsigned long min = p->on_since + msecs_to_jiffies(ON_MIN_SUSPEND_MS);
+
+	p->off_at = time_after(at, min) ? at : min;
+	min = p->on_since + msecs_to_jiffies(ON_MIN_MS);
+	if (time_before(at, min))
+		at = min;
+	mod_delayed_work(system_freezable_wq, &p->off_work, at - jiffies);
 }
 
 static int air4c_prepare(struct drm_panel *panel)
@@ -127,11 +154,7 @@ static int air4c_prepare(struct drm_panel *panel)
 	guard(mutex)(&p->lock);
 	p->wanted = true;
 	cancel_delayed_work(&p->off_work);
-	if (p->in_standby) {
-		msleep(500);
-		gpiod_set_value_cansleep(p->standby, 0);
-		p->in_standby = false;
-	} else if (!p->powered) {
+	if (!p->powered) {
 		ret = air4c_power_on(p);
 		if (ret)
 			goto err;
@@ -161,7 +184,7 @@ err:
 	/* DRM skips unprepare when prepare fails. */
 	p->wanted = false;
 	if (p->powered)
-		air4c_next_step(p, STANDBY_DELAY_MS);
+		air4c_off_later(p, OFF_DELAY_MS);
 	dev_err(panel->dev, "TCON did not start: %d\n", ret);
 	return ret;
 }
@@ -175,7 +198,7 @@ static int air4c_enable(struct drm_panel *panel)
 	guard(mutex)(&p->lock);
 	if (!p->wanted)
 		return -EHOSTDOWN;
-	/* The vendor's "Speed" mode. Standby puts the first two back. */
+	/* The vendor's "Speed" mode */
 	ret = i2c_smbus_write_byte_data(p->client, REG_FAST_WAVEFORM, 4);
 	if (!ret)
 		ret = i2c_smbus_write_byte_data(p->client, REG_DEBOUNCE, 10);
@@ -205,24 +228,8 @@ static int air4c_unprepare(struct drm_panel *panel)
 	guard(mutex)(&p->lock);
 	p->wanted = false;
 	gpiod_set_value_cansleep(p->panel_reset, 1);
-	air4c_next_step(p, STANDBY_DELAY_MS);
+	air4c_off_later(p, OFF_DELAY_MS);
 	return 0;
-}
-
-static void air4c_off_step(struct air4c *p)
-{
-	int state;
-
-	if (p->in_standby) {
-		air4c_power_off(p);
-		return;
-	}
-	gpiod_set_value_cansleep(p->standby, 1);
-	p->in_standby = true;
-	/* It often settles at 1 instead of 0; that is fine too. */
-	read_poll_timeout(i2c_smbus_read_byte_data, state, state <= 0, 50000,
-			  1000000, true, p->client, REG_PM_STATE);
-	air4c_next_step(p, STANDBY_MIN_MS);
 }
 
 static void air4c_off_work(struct work_struct *work)
@@ -231,7 +238,7 @@ static void air4c_off_work(struct work_struct *work)
 
 	guard(mutex)(&p->lock);
 	if (p->powered && !p->wanted)
-		air4c_off_step(p);
+		air4c_power_off(p);
 }
 
 static void air4c_on_work(struct work_struct *work)
@@ -241,8 +248,9 @@ static void air4c_on_work(struct work_struct *work)
 	guard(mutex)(&p->lock);
 	if (p->powered || air4c_power_on(p))
 		return;		/* prepare tries again, and reports errors */
-	air4c_next_step(p, UNUSED_MS);
-	p->off_at = jiffies;	/* the system need not wait for that */
+	air4c_off_later(p, UNUSED_MS);
+	/* The system need not wait for that. */
+	p->off_at = p->on_since + msecs_to_jiffies(ON_MIN_SUSPEND_MS);
 }
 
 static const struct drm_display_mode air4c_mode = {
@@ -322,7 +330,7 @@ static struct attribute *air4c_attrs[] = {
 };
 ATTRIBUTE_GROUPS(air4c);
 
-/* Finish the steps before the system sleeps, unless the user changes their mind. */
+/* Switch off before the system sleeps, unless the user changes their mind. */
 static int air4c_suspend(struct device *dev)
 {
 	struct air4c *p = dev_get_drvdata(dev);
@@ -330,17 +338,16 @@ static int air4c_suspend(struct device *dev)
 	cancel_work_sync(&p->on_work);
 	cancel_delayed_work_sync(&p->off_work);
 	guard(mutex)(&p->lock);
-	while (p->powered && !p->wanted) {
-		while (time_before(jiffies, p->off_at)) {
-			if (pm_wakeup_pending()) {
-				air4c_next_step(p, STANDBY_MIN_MS);
-				return -EBUSY;
-			}
-			msleep(20);
+	if (!p->powered || p->wanted)
+		return 0;
+	while (time_before(jiffies, p->off_at)) {
+		if (pm_wakeup_pending()) {
+			air4c_off_later(p, OFF_DELAY_MS);
+			return -EBUSY;
 		}
-		air4c_off_step(p);
-		cancel_delayed_work(&p->off_work);
+		msleep(20);
 	}
+	air4c_power_off(p);
 	return 0;
 }
 
