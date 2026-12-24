@@ -2,7 +2,7 @@
 pkgname=iio-sensor-proxy-air4c
 _pkgname=iio-sensor-proxy
 pkgver=3.9
-pkgrel=1
+pkgrel=2
 pkgdesc='Accelerometer to D-Bus proxy, for the BOOX Note Air 4C'
 arch=(aarch64)
 url=https://gitlab.freedesktop.org/hadess/iio-sensor-proxy
@@ -13,14 +13,13 @@ provides=($_pkgname=$pkgver)
 conflicts=($_pkgname)
 source=(git+$url.git#tag=$pkgver
 	broadcast.patch
-	private-accelerometer.patch
 	air4c.rules
 	air4c.conf)
 sha256sums=(5c0b03d961c3fd0d58f38aa4e135e92050a86039f7af625a17ebd9f42cbc4597
-	SKIP SKIP SKIP SKIP)
+	SKIP SKIP SKIP)
 
 prepare() {
-	cat broadcast.patch private-accelerometer.patch | patch -d $_pkgname -p1
+	patch -d $_pkgname -p1 < broadcast.patch
 }
 
 build() {

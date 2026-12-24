@@ -1,13 +1,13 @@
 #!/bin/bash
-# gnome.sh DIR MODE: starts the real GNOME Shell with the air4c-gnome package
-# from DIR, without a screen. MODE is user, gdm (the login screen) or
+# gnome.sh DIR MODE: starts the real GNOME Shell with the air4c-gnome and
+# mutter-air4c packages from DIR, without a screen. MODE is user, gdm (the login screen) or
 # initial-setup. See Dockerfile for the container options.
 set -uo pipefail
 export LANG=C.UTF-8 MODE=$2
 
 if [ "$(id -u)" = 0 ]; then
 	set -e
-	pacman -Udd --noconfirm "$1"/air4c-gnome-*.pkg.tar.* > /dev/null
+	pacman -U --noconfirm --ask 4 "$1"/{mutter-air4c,air4c-gnome}-[0-9]*.pkg.tar.* > /dev/null
 
 	# The tablet's screen settings, for the screen of this test
 	mkdir -p /etc/xdg
@@ -37,6 +37,21 @@ if [ "$(id -u)" = 0 ]; then
 	gdbus wait --system --timeout 10 org.gnome.DisplayManager
 	gdbus call --system -d "${gdm[0]}" -o "${gdm[1]}" -m org.freedesktop.DBus.Mock.AddProperty \
 		org.gnome.DisplayManager.Manager Version "<'51'>" > /dev/null
+
+	# The cover, which Mutter asks UPower about
+	python3 -m dbusmock --system --template upower > /tmp/upower.log 2>&1 &
+	gdbus wait --system --timeout 10 org.freedesktop.UPower
+
+	# And the accelerometer, which appears late, with the tablet held upright
+	sensor=(net.hadess.SensorProxy /net/hadess/SensorProxy)
+	python3 -m dbusmock --system "${sensor[@]}" net.hadess.SensorProxy > /tmp/sensor.log 2>&1 &
+	gdbus wait --system --timeout 10 net.hadess.SensorProxy
+	gdbus call --system -d "${sensor[0]}" -o "${sensor[1]}" -m org.freedesktop.DBus.Mock.AddProperties \
+		net.hadess.SensorProxy "{'HasAccelerometer': <false>, 'AccelerometerOrientation': <'left-up'>}" > /dev/null
+	for method in ClaimAccelerometer ReleaseAccelerometer; do
+		gdbus call --system -d "${sensor[0]}" -o "${sensor[1]}" -m org.freedesktop.DBus.Mock.AddMethod \
+			net.hadess.SensorProxy $method '' '' '' > /dev/null
+	done
 
 	useradd -m anna
 	chown anna /sys/bus/i2c/drivers/air4c-tcon/1-0034/quality
@@ -111,6 +126,22 @@ grey_square() { # show a grey square, and take a picture of the screen itself an
 refreshes() { stat -c %s /sys/bus/i2c/drivers/air4c-tcon/1-0034/refresh; } # how many so far
 quality() { tail -c1 /sys/bus/i2c/drivers/air4c-tcon/1-0034/quality; } # the last order to the panel
 sleeps() { grep -c ' Suspend ' /tmp/logind.log; } # how often the login manager was asked
+update() { # NAME PATH PROPERTIES: change properties of one of the stand-ins
+	gdbus call --system -d "$1" -o "$2" -m org.freedesktop.DBus.Mock.UpdateProperties "$1" "$3" > /dev/null
+}
+sensor() { update net.hadess.SensorProxy /net/hadess/SensorProxy "$1"; }
+cover() { update org.freedesktop.UPower /org/freedesktop/UPower "{'LidIsClosed': <$1>}"; } # is it closed?
+turn() { # ORIENTATION: turn the tablet, and tap the rotate button if it appears
+	sensor "{'AccelerometerOrientation': <'$1'>}"
+	sleep 1
+	js "global.stage.get_children().find(a =>
+		a.style_class?.includes('touchup-floating-screen-rotation-button'))?.emit('clicked', 1)" > /dev/null
+	sleep 1
+}
+displays=(-d org.gnome.Mutter.DisplayConfig -o /org/gnome/Mutter/DisplayConfig -m org.gnome.Mutter.DisplayConfig)
+rotation() { # 0 is portrait, and 1 the landscape with the fingerprint reader at the top right
+	gdbus call --session "${displays[@]}.GetCurrentState" | grep -oP '\[\(0, 0, [\d.]+, (uint32 )?\K\d'
+}
 air4c="Main.extensionManager.lookup('air4c@air4c.local').stateObj"
 screen="$air4c._display.on" light="$air4c._features[0]._warm._level > 0"
 
@@ -144,6 +175,13 @@ is "screen is white" "$(white)" yes
 is "refreshes once at the start" "$(refreshes)" 1
 
 if [ "$MODE" = user ]; then
+	sensor "{'HasAccelerometer': <true>}"
+	for _ in $(seq 20); do # TouchUp looks every few seconds
+		! grep -q ' ClaimAccelerometer' /tmp/sensor.log || break
+		sleep 1
+	done
+	is "uses an accelerometer that appears late" "$(grep -c ' ClaimAccelerometer' /tmp/sensor.log)" 1
+
 	before=$(refreshes)
 	js "globalThis.frames = 0; globalThis.counter = global.stage.connect('after-paint', () => frames++);
 		Main.panel.statusArea['air4c-refresh'].get_first_child().emit('clicked', 1)" > /dev/null
@@ -241,6 +279,35 @@ if [ "$MODE" = user ]; then
 		js "Main.screenShield.deactivate(false)" > /dev/null
 		sleep 2
 	done
+
+	# Turning the tablet. The cover keeps portrait and one of the landscapes. The
+	# others end when it opens, because Mutter refuses changes while it is closed.
+	for want in bottom-up:1:1 right-up:2:0 normal:3:0; do
+		IFS=: read -r way turned kept <<< "$want"
+		turn "$way"
+		is "$way: the rotate button turns the screen" "$(rotation)" "$turned"
+		cover true
+		sleep 1.5
+		is "$way: rotation with the cover closed" "$(rotation)" "$turned"
+		is "$way: the cover locks" "$(js Main.sessionMode.currentMode)" unlock-dialog
+		cover false
+		sleep 1
+		is "$way: rotation after opening the cover" "$(rotation)" "$kept"
+		js "Main.screenShield.deactivate(false)" > /dev/null
+		sleep 4 # until the button works again
+	done
+
+	# A lasting change, like from the settings, must be confirmed.
+	state=$(gdbus call --session "${displays[@]}.GetCurrentState")
+	gdbus call --session "${displays[@]}.ApplyMonitorsConfig" "$(grep -oP '^\(uint32 \K\d+' <<< "$state")" 2 \
+		"[(0, 0, 2.0, 1, true, [('Meta-0', '$(grep -oP "'\K[^']+(?=', 1860, 2480)" <<< "$state")', {})])]" {} > /dev/null
+	sleep 1
+	dialog="Main.layoutManager.modalDialogGroup.get_children().find(a => a.constructor.name === 'DisplayChangeDialog')"
+	is "asks whether to keep a lasting rotation" "$(js "[!!$dialog, $(rotation)].join()")" true,1
+	js "$dialog._onFailure()" > /dev/null
+	sleep 1
+	is "turns back if not kept" "$(rotation)" 0
+
 	js "$power" > /dev/null
 	js "Main.screenShield.deactivate(false)" > /dev/null
 	sleep 2
