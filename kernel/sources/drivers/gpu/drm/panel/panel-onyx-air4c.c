@@ -8,6 +8,7 @@
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
+#include <linux/interrupt.h>
 #include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -16,6 +17,7 @@
 #include <linux/pm.h>
 #include <linux/regulator/consumer.h>
 #include <linux/suspend.h>
+#include <linux/wait.h>
 #include <linux/workqueue.h>
 
 #include <drm/drm_connector.h>
@@ -59,11 +61,34 @@ struct air4c {
 	unsigned long off_at;	/* before this, suspend has to wait */
 	struct delayed_work off_work;
 	struct work_struct on_work;
+	wait_queue_head_t loaded;
 };
 
 static struct air4c *to_air4c(struct drm_panel *panel)
 {
 	return container_of(panel, struct air4c, panel);
+}
+
+static irqreturn_t air4c_loaded(int irq, void *data)
+{
+	struct air4c *p = data;
+
+	wake_up(&p->loaded);
+	return IRQ_HANDLED;
+}
+
+/* Soon after power-on, the TCON may still miss an order. Repeat until it sticks. */
+static int air4c_set(struct air4c *p, u8 reg, u8 val)
+{
+	int i, ret;
+
+	for (i = 0; i < 50; i++) {
+		ret = i2c_smbus_write_byte_data(p->client, reg, val);
+		if (!ret && i2c_smbus_read_byte_data(p->client, reg) == val)
+			return 0;
+		fsleep(1000);
+	}
+	return ret ?: -EIO;
 }
 
 /*
@@ -94,7 +119,7 @@ static void air4c_power_off(struct air4c *p)
 static int air4c_power_on(struct air4c *p)
 {
 	s64 off_ms = ktime_ms_delta(ktime_get_boottime(), p->off_since);
-	int done, ret;
+	int ret;
 
 	if (off_ms < REST_MS)
 		msleep(REST_MS - off_ms);
@@ -114,16 +139,11 @@ static int air4c_power_on(struct air4c *p)
 	fsleep(4000);
 	gpiod_set_value_cansleep(p->reset, 0);
 
-	/* The FPGA loads its image from its own flash. */
-	msleep(250);
-	ret = read_poll_timeout(gpiod_get_value_cansleep, done, done, 50000,
-				5000000, false, p->done);
-	if (!ret && done < 0)
-		ret = done;
-	if (!ret) {
-		msleep(5);
-		ret = i2c_smbus_write_byte_data(p->client, REG_UI_MODE, 0x20);
-	}
+	/* The FPGA loads its image from its own flash, in about 65 ms. */
+	if (!wait_event_timeout(p->loaded, gpiod_get_value(p->done) == 1, 5 * HZ))
+		ret = -ETIMEDOUT;
+	else
+		ret = air4c_set(p, REG_UI_MODE, 0x20);
 	if (ret)
 		air4c_power_off(p);
 	return ret;
@@ -159,6 +179,10 @@ static int air4c_prepare(struct drm_panel *panel)
 		if (ret)
 			goto err;
 	}
+	/* The vendor's "Speed" mode */
+	ret = air4c_set(p, REG_FAST_WAVEFORM, 4) ?: air4c_set(p, REG_DEBOUNCE, 10);
+	if (ret)
+		goto err;
 
 	/* The receiver reset pin may only be driven once the FPGA runs. */
 	ret = pinctrl_select_state(p->pinctrl, p->receiver);
@@ -167,18 +191,18 @@ static int air4c_prepare(struct drm_panel *panel)
 	ret = gpiod_direction_output(p->panel_reset, 0);
 	if (ret)
 		goto err;
-	msleep(10);
+	fsleep(1000);
 	gpiod_set_value_cansleep(p->panel_reset, 1);
-	msleep(10);
+	fsleep(1000);
 	gpiod_set_value_cansleep(p->panel_reset, 0);
-	msleep(10);
+	fsleep(1000);
 
 	ret = mipi_dsi_dcs_exit_sleep_mode(p->dsi);
 	if (ret < 0) {
 		gpiod_set_value_cansleep(p->panel_reset, 1);
 		goto err;
 	}
-	msleep(255);
+	fsleep(10000);
 	return 0;
 err:
 	/* DRM skips unprepare when prepare fails. */
@@ -194,16 +218,10 @@ static int air4c_enable(struct drm_panel *panel)
 	struct air4c *p = to_air4c(panel);
 	int ret;
 
-	msleep(100);
 	guard(mutex)(&p->lock);
 	if (!p->wanted)
 		return -EHOSTDOWN;
-	/* The vendor's "Speed" mode */
-	ret = i2c_smbus_write_byte_data(p->client, REG_FAST_WAVEFORM, 4);
-	if (!ret)
-		ret = i2c_smbus_write_byte_data(p->client, REG_DEBOUNCE, 10);
-	if (!ret)
-		ret = i2c_smbus_write_byte_data(p->client, REG_DISPLAY_MODE, !p->quality);
+	ret = air4c_set(p, REG_DISPLAY_MODE, !p->quality);
 	p->video = !ret;
 	return ret;
 }
@@ -351,7 +369,7 @@ static int air4c_suspend(struct device *dev)
 	return 0;
 }
 
-/* The FPGA needs 0.3 s to load. Start now, while the other devices wake up. */
+/* Start loading the FPGA now, while the other devices wake up. */
 static int air4c_resume(struct device *dev)
 {
 	struct air4c *p = dev_get_drvdata(dev);
@@ -387,6 +405,7 @@ static int air4c_probe(struct i2c_client *client)
 	p->panel.prepare_prev_first = true;
 	p->panel.self_refresh_off = true;
 	mutex_init(&p->lock);
+	init_waitqueue_head(&p->loaded);
 	INIT_DELAYED_WORK(&p->off_work, air4c_off_work);
 	INIT_WORK(&p->on_work, air4c_on_work);
 	i2c_set_clientdata(client, p);
@@ -420,6 +439,10 @@ static int air4c_probe(struct i2c_client *client)
 	    IS_ERR(p->reset) || IS_ERR(p->power) || IS_ERR(p->core) ||
 	    IS_ERR(p->panel_reset))
 		return dev_err_probe(dev, -EPROBE_DEFER, "GPIOs not ready\n");
+	ret = devm_request_irq(dev, gpiod_to_irq(p->done), air4c_loaded,
+			       IRQF_TRIGGER_RISING, "air4c-tcon", p);
+	if (ret)
+		return ret;
 
 	p->dsi = devm_mipi_dsi_device_register_full(dev, host, &info);
 	if (IS_ERR(p->dsi))
