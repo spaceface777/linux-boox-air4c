@@ -105,9 +105,9 @@ static void air4c_power_off(struct air4c *p)
 
 	gpiod_set_value_cansleep(p->standby, 1);
 	msleep(60);
-	read_poll_timeout(i2c_smbus_read_byte_data, state, state <= 1, 10000,
-			  500000, false, p->client, REG_PM_STATE);
-	if (state < 0 || state > 1)
+	if (read_poll_timeout(i2c_smbus_read_byte_data, state,
+			      state == 0 || state == 1, 10000, 500000, false,
+			      p->client, REG_PM_STATE))
 		dev_warn(&p->client->dev, "TCON may not be asleep: %d\n", state);
 	msleep(CLEAN_UP_MS);
 
@@ -221,8 +221,26 @@ err:
 
 /*
  * The TCON only draws what changes. After power-on it does not know what the
- * panel shows, so tell it once that picture has arrived. Drawing must be off
- * until then, or it sometimes stops drawing until the next power-off.
+ * panel shows, so tell it once that picture has arrived.
+ */
+static int air4c_sync(struct air4c *p, struct drm_crtc *crtc)
+{
+	int ret;
+
+	ret = drm_crtc_wait_one_vblank(crtc) ?: drm_crtc_wait_one_vblank(crtc);
+	if (ret || !p->forgot)
+		return ret;
+	ret = air4c_set(p, REG_UI_MODE, UI_MODE_SYNC) ?:
+	      drm_crtc_wait_one_vblank(crtc);
+	if (!ret)
+		p->forgot = false;
+	return ret;
+}
+
+/*
+ * Drawing must be off until the TCON knows the picture, or about one time in a
+ * hundred it does not draw until the next power-off. If telling it fails twice,
+ * take that risk: without drawing, the screen would certainly stay as it is.
  */
 static void air4c_first_picture(struct drm_panel *panel, struct drm_crtc *crtc)
 {
@@ -232,15 +250,11 @@ static void air4c_first_picture(struct drm_panel *panel, struct drm_crtc *crtc)
 	guard(mutex)(&p->lock);
 	if (!p->wanted)
 		return;
-	ret = drm_crtc_wait_one_vblank(crtc) ?: drm_crtc_wait_one_vblank(crtc);
-	if (!ret && p->forgot)
-		ret = air4c_set(p, REG_UI_MODE, UI_MODE_SYNC) ?:
-		      drm_crtc_wait_one_vblank(crtc);
-	if (!ret)
-		p->forgot = false;
-	else
-		dev_err(panel->dev, "TCON may leave old parts: %d\n", ret);
-	/* Draw all the same. A full refresh cleans up, but only while it draws. */
+	ret = air4c_sync(p, crtc);
+	if (ret)	/* The picture stays the same until this returns. */
+		ret = air4c_sync(p, crtc);
+	if (ret)
+		dev_err(panel->dev, "TCON does not know the picture: %d\n", ret);
 	ret = air4c_set(p, REG_DISPLAY_MODE, !p->quality);
 	if (ret) {
 		dev_err(panel->dev, "TCON does not draw: %d\n", ret);
