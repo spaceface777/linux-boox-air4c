@@ -1,8 +1,10 @@
 Let the shell see and change whether the screen is on
 
 It could only do so over D-Bus, from the same process and with a delay. The
-property of the D-Bus interface follows, for the settings daemon. Not proposed
-upstream yet.
+property of the D-Bus interface follows, for the settings daemon. That one turns
+the screen on whenever the system resumes, even if nobody is there, so what the
+shell has turned off stays off until the shell turns it on. Not proposed upstream
+yet.
 
 --- a/src/backends/meta-monitor-manager.c
 +++ b/src/backends/meta-monitor-manager.c
@@ -14,7 +16,15 @@ upstream yet.
  
    PROP_LAST
  };
-@@ -319,6 +320,8 @@ meta_monitor_manager_power_save_mode_changed (MetaMonitorManager        *manager
+@@ -125,6 +126,7 @@ typedef struct _MetaMonitorManagerPrivate
+   uint32_t backlight_serial;
+ 
+   gboolean power_save_inhibit_orientation_tracking;
++  gboolean shell_power_saving;
+   gboolean orientation_unmanaged_inhibited;
+ } MetaMonitorManagerPrivate;
+ 
+@@ -319,6 +321,8 @@ meta_monitor_manager_power_save_mode_changed (MetaMonitorManager        *manager
      meta_orientation_manager_inhibit_tracking (orientation_manager);
    else
      meta_orientation_manager_uninhibit_tracking (orientation_manager);
@@ -23,11 +33,37 @@ upstream yet.
  }
  
  gboolean
-@@ -1533,6 +1536,13 @@ meta_monitor_manager_set_property (GObject      *object,
+@@ -366,6 +370,16 @@ power_save_mode_changed (MetaMonitorManager *manager,
+       return;
+     }
+ 
++  /* What the shell has turned off stays off until it turns it on again. */
++  if (priv->shell_power_saving && mode != META_POWER_SAVE_OFF)
++    {
++      meta_dbus_display_config_set_power_save_mode (manager->display_config, META_POWER_SAVE_OFF);
++      return;
++    }
++
++  if (mode == priv->power_save_mode)
++    return;
++
+   meta_monitor_manager_set_power_save_mode (manager, mode);
+ }
+ 
+@@ -1527,12 +1541,22 @@ meta_monitor_manager_set_property (GObject      *object,
+                                    GParamSpec   *pspec)
+ {
+   MetaMonitorManager *manager = META_MONITOR_MANAGER (object);
++  MetaMonitorManagerPrivate *priv =
++    meta_monitor_manager_get_instance_private (manager);
+ 
+   switch (prop_id)
+     {
      case PROP_BACKEND:
        manager->backend = g_value_get_object (value);
        break;
 +    case PROP_POWER_SAVING:
++      priv->shell_power_saving = g_value_get_boolean (value);
 +      /* This also calls power_save_mode_changed () */
 +      meta_dbus_display_config_set_power_save_mode (manager->display_config,
 +                                                    g_value_get_boolean (value)
@@ -37,7 +73,7 @@ upstream yet.
      case PROP_PANEL_ORIENTATION_MANAGED:
      case PROP_HAS_BUILTIN_PANEL:
      case PROP_NIGHT_LIGHT_SUPPORTED:
-@@ -1565,6 +1575,9 @@ meta_monitor_manager_get_property (GObject    *object,
+@@ -1565,6 +1589,9 @@ meta_monitor_manager_get_property (GObject    *object,
      case PROP_NIGHT_LIGHT_SUPPORTED:
        g_value_set_boolean (value, priv->night_light_supported);
        break;
@@ -47,14 +83,15 @@ upstream yet.
      default:
        G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
      }
-@@ -1668,6 +1681,18 @@ meta_monitor_manager_class_init (MetaMonitorManagerClass *klass)
+@@ -1668,6 +1695,19 @@ meta_monitor_manager_class_init (MetaMonitorManagerClass *klass)
                            G_PARAM_EXPLICIT_NOTIFY |
                            G_PARAM_STATIC_STRINGS);
  
 +  /**
 +   * MetaMonitorManager:power-saving:
 +   *
-+   * Whether the displays are off to save power
++   * Whether the displays are off to save power. Once turned off here, they
++   * only turn on again here, and not over D-Bus.
 +   */
 +  obj_props[PROP_POWER_SAVING] =
 +    g_param_spec_boolean ("power-saving", NULL, NULL,
