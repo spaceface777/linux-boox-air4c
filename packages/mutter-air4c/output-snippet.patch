@@ -1,0 +1,132 @@
+Let the shell change the picture on its way to the screen
+
+An effect on the whole desktop needs another pass over every pixel, also ends up in
+screen recordings, and full-screen windows can skip it. The pass that turns the
+picture for a rotated screen can do the same at no extra cost. Not proposed
+upstream yet.
+
+--- a/clutter/clutter/clutter-stage-view.c
++++ b/clutter/clutter/clutter-stage-view.c
+@@ -80,6 +80,7 @@ typedef struct _ClutterStageViewPrivate
+   guint ensure_offscreen_idle_id;
+   CoglOffscreen *offscreen;
+   CoglPipeline *offscreen_pipeline;
++  CoglSnippet *output_snippet;
+ 
+   gboolean use_shadowfb;
+   struct {
+@@ -270,6 +271,9 @@ ensure_stage_view_offscreen_pipeline (ClutterStageView *view)
+                                                  priv->output_color_state,
+                                                  CLUTTER_COLOR_STATE_TRANSFORM_OPAQUE);
+ 
++  if (priv->output_snippet)
++    cogl_pipeline_add_snippet (pipeline, priv->output_snippet);
++
+   g_set_object (&priv->offscreen_pipeline, pipeline);
+ }
+ 
+@@ -300,6 +304,7 @@ clutter_stage_view_invalidate_offscreen (ClutterStageView *view)
+     }
+ 
+   if (priv->transform == MTK_MONITOR_TRANSFORM_NORMAL &&
++      !priv->output_snippet &&
+       !clutter_color_pipeline_shader_needs_color_state (priv->color_state,
+                                                         priv->output_color_state,
+                                                         CLUTTER_COLOR_STATE_TRANSFORM_OPAQUE))
+@@ -366,6 +371,47 @@ clutter_stage_view_set_output_color_state (ClutterStageView  *view,
+                    color_state);
+ }
+ 
++/**
++ * clutter_stage_view_set_output_snippet:
++ * @view: a #ClutterStageView
++ * @snippet: (nullable): a #CoglSnippet for the fragment hook, or %NULL
++ *
++ * Changes the picture on its way to the output. Screenshots and screen casts
++ * keep the original. If the output is rotated, this happens in the same pass.
++ * New views, which come with every change of the monitors, have no snippet.
++ */
++void
++clutter_stage_view_set_output_snippet (ClutterStageView *view,
++                                       CoglSnippet      *snippet)
++{
++  ClutterStageViewPrivate *priv =
++    clutter_stage_view_get_instance_private (view);
++
++  if (!g_set_object (&priv->output_snippet, snippet))
++    return;
++
++  if (snippet && priv->offscreen)
++    {
++      /* The next paint makes a new one. */
++      g_clear_object (&priv->offscreen_pipeline);
++      clutter_stage_view_add_redraw_clip (view, NULL);
++      clutter_stage_view_schedule_update (view);
++    }
++  else
++    {
++      clutter_stage_view_invalidate_offscreen (view);
++    }
++}
++
++gboolean
++clutter_stage_view_has_output_snippet (ClutterStageView *view)
++{
++  ClutterStageViewPrivate *priv =
++    clutter_stage_view_get_instance_private (view);
++
++  return priv->output_snippet != NULL;
++}
++
+ static void
+ clutter_stage_view_ensure_color_states (ClutterStageView *view)
+ {
+@@ -520,6 +566,8 @@ clutter_stage_view_after_paint (ClutterStageView *view,
+ 
+   if (priv->offscreen)
+     {
++      ensure_stage_view_offscreen_pipeline (view);
++
+       if (priv->shadow.framebuffer)
+         {
+           CoglFramebuffer *shadowfb =
+@@ -1314,6 +1362,7 @@ clutter_stage_view_dispose (GObject *object)
+   g_clear_object (&priv->color_state);
+   g_clear_object (&priv->offscreen);
+   g_clear_object (&priv->offscreen_pipeline);
++  g_clear_object (&priv->output_snippet);
+   g_clear_object (&priv->output_color_state);
+   g_clear_pointer (&priv->redraw_clip, mtk_region_unref);
+   g_clear_pointer (&priv->accumulated_redraw_clip, mtk_region_unref);
+--- a/clutter/clutter/clutter-stage-view.h
++++ b/clutter/clutter/clutter-stage-view.h
+@@ -92,6 +92,13 @@ ClutterColorState * clutter_stage_view_get_color_state (ClutterStageView *view);
+ CLUTTER_EXPORT
+ ClutterColorState * clutter_stage_view_get_output_color_state (ClutterStageView *view);
+ 
++CLUTTER_EXPORT
++void clutter_stage_view_set_output_snippet (ClutterStageView *view,
++                                            CoglSnippet      *snippet);
++
++CLUTTER_EXPORT
++gboolean clutter_stage_view_has_output_snippet (ClutterStageView *view);
++
+ CLUTTER_EXPORT
+ MtkMonitorTransform clutter_stage_view_get_transform (ClutterStageView *view);
+ 
+--- a/src/compositor/meta-compositor-view-native.c
++++ b/src/compositor/meta-compositor-view-native.c
+@@ -324,6 +324,13 @@ find_scanout_candidate (MetaCompositorView  *compositor_view,
+       return FALSE;
+     }
+ 
++  if (clutter_stage_view_has_output_snippet (stage_view))
++    {
++      meta_topic (META_DEBUG_RENDER,
++                  "No direct scanout candidate: stage-view has an output snippet");
++      return FALSE;
++    }
++
+   if (clutter_stage_view_has_shadowfb (stage_view))
+     {
+       meta_topic (META_DEBUG_RENDER,
