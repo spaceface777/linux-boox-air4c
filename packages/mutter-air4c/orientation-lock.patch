@@ -1,0 +1,206 @@
+Keep the rotation while it is locked
+
+Mutter replaced it with the sensor's when the monitors changed, although it does
+not read the sensor then. It also turned the screen when the sensor went away.
+Not reported upstream yet.
+
+--- a/src/backends/meta-monitor-config-manager.c
++++ b/src/backends/meta-monitor-config-manager.c
+@@ -1135,11 +1135,19 @@
+                                                             MetaMonitorsConfig       *base_config)
+ {
+   MetaMonitorManager *monitor_manager = config_manager->monitor_manager;
++  MetaOrientationManager *orientation_manager;
+   MtkMonitorTransform current_transform;
+   MetaMonitor *monitor;
+ 
+   g_return_val_if_fail (
+     meta_monitor_manager_get_panel_orientation_managed (monitor_manager), NULL);
++
++  /* The sensor is not read while the orientation is locked. */
++  orientation_manager =
++    meta_backend_get_orientation_manager (
++      meta_monitor_manager_get_backend (monitor_manager));
++  if (meta_orientation_manager_is_locked (orientation_manager))
++    return NULL;
+ 
+   monitor = meta_monitor_manager_get_builtin_monitor (monitor_manager);
+   current_transform = get_monitor_transform (monitor_manager, monitor);
+--- a/src/backends/meta-monitor-manager.c
++++ b/src/backends/meta-monitor-manager.c
+@@ -1055,6 +1055,10 @@
+   MetaOrientationManager *orientation_manager =
+     meta_backend_get_orientation_manager (manager->backend);
+ 
++  /* Losing the sensor also changes the orientation, to undefined. */
++  if (meta_orientation_manager_is_locked (orientation_manager))
++    return;
++
+   if (!priv->initial_orient_change_done)
+     {
+       priv->initial_orient_change_done = TRUE;
+@@ -1193,9 +1197,10 @@
+   /* When transitioning to managed, claiming the sensor is asynchronous; we
+    * listen to MetaOrientationManager::sensor-active to rotate to the current
+    * orientation once it's claimed. When transitioning to unmanaged, rotate
+-   * back to a normal transform.
++   * back to a normal transform, unless the user locked the current one.
+    */
+-  if (!panel_orientation_managed)
++  if (!panel_orientation_managed &&
++      !meta_orientation_manager_is_locked (orientation_manager))
+     {
+       MetaMonitorsConfig *current_config =
+         meta_monitor_config_manager_get_current (manager->config_manager);
+--- a/src/backends/meta-orientation-manager.c
++++ b/src/backends/meta-orientation-manager.c
+@@ -518,6 +518,12 @@
+   return self->has_accel;
+ }
+ 
++gboolean
++meta_orientation_manager_is_locked (MetaOrientationManager *self)
++{
++  return self->orientation_locked;
++}
++
+ void
+ meta_orientation_manager_inhibit_tracking (MetaOrientationManager *self)
+ {
+--- a/src/meta/meta-orientation-manager.h
++++ b/src/meta/meta-orientation-manager.h
+@@ -52,6 +52,8 @@
+ META_EXPORT
+ MtkMonitorTransform meta_orientation_to_transform (MetaOrientation orientation);
+ 
++gboolean meta_orientation_manager_is_locked (MetaOrientationManager *self);
++
+ void meta_orientation_manager_inhibit_tracking (MetaOrientationManager *self);
+ 
+ void meta_orientation_manager_uninhibit_tracking (MetaOrientationManager *self);
+--- a/src/tests/monitor-orientation-tests.c
++++ b/src/tests/monitor-orientation-tests.c
+@@ -683,6 +683,77 @@
+                         &test_case, 0, META_ORIENTATION_NORMAL, 1024, 768));
+ }
+ 
++static MtkMonitorTransform
++get_builtin_transform (MetaMonitorManager *monitor_manager)
++{
++  MetaMonitorsConfig *config =
++    meta_monitor_config_manager_get_current (monitor_manager->config_manager);
++  MetaLogicalMonitorConfig *logical_monitor_config =
++    config->logical_monitor_configs->data;
++
++  return logical_monitor_config->transform;
++}
++
++static void
++set_orientation_locked (gboolean locked)
++{
++  g_autoptr (GSettings) settings =
++    g_settings_new ("org.gnome.settings-daemon.peripherals.touchscreen");
++
++  g_settings_set_boolean (settings, "orientation-lock", locked);
++}
++
++static void
++set_has_accelerometer (MetaMonitorManager   *monitor_manager,
++                       MetaSensorsProxyMock *orientation_mock,
++                       gboolean              has_accelerometer)
++{
++  meta_sensors_proxy_mock_set_property (orientation_mock, "HasAccelerometer",
++                                        g_variant_new_boolean (has_accelerometer));
++  while (meta_monitor_manager_get_panel_orientation_managed (monitor_manager) !=
++         has_accelerometer)
++    g_main_context_iteration (NULL, TRUE);
++}
++
++/* While the orientation is locked, only the user changes it. */
++static void
++check_orientation_locked (MetaBackend          *backend,
++                          MetaSensorsProxyMock *orientation_mock,
++                          MonitorTestCaseSetup *setup)
++{
++  MetaMonitorManager *monitor_manager =
++    meta_backend_get_monitor_manager (backend);
++  int i;
++
++  meta_backend_test_set_is_lid_closed (META_BACKEND_TEST (backend), FALSE);
++
++  for (i = 0; i < 4; i++)
++    {
++      g_autoptr (MetaMonitorsConfig) config = NULL;
++      g_autoptr (GError) error = NULL;
++      MtkMonitorTransform transform = get_builtin_transform (monitor_manager);
++
++      g_test_message ("Hotplugging with transform %d", transform);
++      meta_emulate_hotplug (
++        meta_create_monitor_test_setup (backend, setup,
++                                        MONITOR_TEST_FLAG_NO_STORED));
++      g_assert_cmpint (get_builtin_transform (monitor_manager), ==, transform);
++
++      g_test_message ("Losing the accelerometer with transform %d", transform);
++      set_has_accelerometer (monitor_manager, orientation_mock, FALSE);
++      g_assert_cmpint (get_builtin_transform (monitor_manager), ==, transform);
++      set_has_accelerometer (monitor_manager, orientation_mock, TRUE);
++      g_assert_cmpint (get_builtin_transform (monitor_manager), ==, transform);
++
++      config = meta_monitor_config_manager_create_for_rotate_monitor (
++        monitor_manager->config_manager);
++      meta_monitor_manager_apply_monitors_config (monitor_manager, config,
++                                                  META_MONITORS_CONFIG_METHOD_TEMPORARY,
++                                                  &error);
++      g_assert_no_error (error);
++    }
++}
++
+ static void
+ meta_test_monitor_orientation_initial_stored_rotated (void)
+ {
+@@ -827,6 +898,22 @@
+                       check_monitor_configuration_per_orientation (
+                         &test_case, 0, orientation, 960, 540));
+ 
++  g_test_message ("Hotplugging while locked, with a stored configuration");
++  set_orientation_locked (TRUE);
++  test_setup = meta_create_monitor_test_setup (backend,
++                                               &test_case.setup,
++                                               MONITOR_TEST_FLAG_NONE);
++  meta_set_custom_monitor_config (test_context, "lid-scale.xml");
++  meta_emulate_hotplug (test_setup);
++
++  META_TEST_LOG_CALL ("Checking configuration per orientation",
++                      check_monitor_configuration_per_orientation (
++                        &test_case, 0, META_ORIENTATION_NORMAL, 960, 540));
++
++  set_orientation_locked (FALSE);
++  while (get_builtin_transform (monitor_manager) != MTK_MONITOR_TRANSFORM_90)
++    g_main_context_iteration (NULL, TRUE);
++
+   /* When no touch device is available, we reset back to normal orientation. */
+   g_test_message ("Removing touch device");
+   n_orientation_changed = 0;
+@@ -1438,6 +1525,22 @@
+                         &test_case, 0, META_ORIENTATION_RIGHT_UP,
+                         1024, 768));
+   g_assert_cmpuint (n_monitors_changed, ==, 1);
++
++  set_orientation_locked (TRUE);
++  META_TEST_LOG_CALL ("Checking locked orientation",
++                      check_orientation_locked (backend, orientation_mock,
++                                                &test_case.setup));
++
++  /* The sensor is ignored while locked, and followed again afterwards. */
++  g_assert_cmpint (get_builtin_transform (monitor_manager), ==,
++                   MTK_MONITOR_TRANSFORM_180);
++  meta_sensors_proxy_mock_set_orientation (orientation_mock,
++                                           META_ORIENTATION_LEFT_UP);
++  g_assert_cmpint (get_builtin_transform (monitor_manager), ==,
++                   MTK_MONITOR_TRANSFORM_180);
++  set_orientation_locked (FALSE);
++  while (get_builtin_transform (monitor_manager) != MTK_MONITOR_TRANSFORM_NORMAL)
++    g_main_context_iteration (NULL, TRUE);
+ 
+   g_signal_handlers_disconnect_by_data (monitor_manager, &n_monitors_changed);
+   g_signal_handlers_disconnect_by_data (orientation_manager, &n_orientation_changed);

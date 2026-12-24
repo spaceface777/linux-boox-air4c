@@ -1,0 +1,81 @@
+Leave the screen alone when the lid closes or opens and it is the only one
+
+Setting it up again lost temporary rotations. Not reported upstream yet.
+
+--- a/src/backends/meta-monitor-manager.c
++++ b/src/backends/meta-monitor-manager.c
+@@ -372,6 +372,14 @@
+ void
+ meta_monitor_manager_lid_is_closed_changed (MetaMonitorManager *manager)
+ {
++  MetaMonitorsConfig *current_config =
++    meta_monitor_config_manager_get_current (manager->config_manager);
++
++  /* The built-in panel stays in use if there is no other monitor. */
++  if (current_config &&
++      meta_monitors_config_has_monitors_connected (current_config, manager))
++    return;
++
+   meta_monitor_manager_ensure_configured (manager);
+ }
+ 
+--- a/src/tests/monitor-config-tests.c
++++ b/src/tests/monitor-config-tests.c
+@@ -2421,6 +2421,13 @@
+ }
+ 
+ static void
++on_monitors_changed (MetaMonitorManager *monitor_manager,
++                     unsigned int       *n_monitors_changed)
++{
++  (*n_monitors_changed)++;
++}
++
++static void
+ meta_test_monitor_lid_scaled_closed_opened (void)
+ {
+   MonitorTestCase test_case = {
+@@ -2508,6 +2515,8 @@
+   MetaMonitorManager *monitor_manager =
+     meta_backend_get_monitor_manager (backend);
+   MetaMonitorConfigManager *config_manager = monitor_manager->config_manager;
++  unsigned int n_monitors_changed = 0;
++  int i;
+ 
+   test_setup = meta_create_monitor_test_setup (backend,
+                                                &test_case.setup,
+@@ -2534,6 +2543,34 @@
+                       meta_check_monitor_configuration (test_context,
+                                                         &test_case.expect));
+   meta_check_monitor_test_clients_state ();
++
++  g_test_message ("Keeping temporary rotations");
++  g_signal_connect (monitor_manager, "monitors-changed",
++                    G_CALLBACK (on_monitors_changed), &n_monitors_changed);
++  for (i = 0; i < 4; i++)
++    {
++      g_autoptr (MetaMonitorsConfig) config = NULL;
++      g_autoptr (GError) error = NULL;
++
++      config =
++        meta_monitor_config_manager_create_for_rotate_monitor (config_manager);
++      meta_monitor_manager_apply_monitors_config (monitor_manager, config,
++                                                  META_MONITORS_CONFIG_METHOD_TEMPORARY,
++                                                  &error);
++      g_assert_no_error (error);
++
++      n_monitors_changed = 0;
++      meta_backend_test_set_is_lid_closed (META_BACKEND_TEST (backend), TRUE);
++      meta_monitor_manager_lid_is_closed_changed (monitor_manager);
++      g_assert_true (meta_monitor_config_manager_get_current (config_manager) ==
++                     config);
++      meta_backend_test_set_is_lid_closed (META_BACKEND_TEST (backend), FALSE);
++      meta_monitor_manager_lid_is_closed_changed (monitor_manager);
++      g_assert_true (meta_monitor_config_manager_get_current (config_manager) ==
++                     config);
++      g_assert_cmpuint (n_monitors_changed, ==, 0);
++    }
++  g_signal_handlers_disconnect_by_data (monitor_manager, &n_monitors_changed);
+ 
+   g_test_message ("Detecting monitors with the lid closed");
+   meta_backend_test_set_is_lid_closed (META_BACKEND_TEST (backend), TRUE);

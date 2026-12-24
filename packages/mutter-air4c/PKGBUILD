@@ -1,0 +1,61 @@
+# Arch's mutter (51.2-2) with fixes for the rotation lock and the cover. Goes
+# away once GNOME has them. Update it together with Arch's.
+pkgname=mutter-air4c
+_pkgname=mutter
+pkgver=51.2
+pkgrel=2.1
+pkgdesc='Window manager and compositor for GNOME, for the BOOX Note Air 4C'
+arch=(aarch64)
+url=https://gitlab.gnome.org/GNOME/mutter
+license=(GPL-2.0-or-later)
+depends=(at-spi2-core cairo colord dconf egl-wayland fontconfig fribidi gdk-pixbuf2
+	glib2 glibc glycin gnome-desktop-4 gnome-settings-daemon graphene
+	gsettings-desktop-schemas gtk4 harfbuzz iio-sensor-proxy lcms2 libcanberra
+	libcolord libdisplay-info libdrm libei libgcc libgirepository libglvnd
+	libgudev libinput libpipewire libsysprof-capture libwacom libx11 libxau
+	libxcb libxcomposite libxcursor libxdamage libxext libxfixes libxi
+	libxinerama libxkbcommon libxrandr mesa pango pipewire pixman python
+	python-argcomplete python-dbus python-gobject startup-notification
+	systemd-libs wayland xorg-xwayland)
+makedepends=(bash-completion git glib2-devel gobject-introspection meson
+	python-docutils sysprof wayland-protocols)
+checkdepends=(python-dbusmock umockdev)
+provides=($_pkgname=$pkgver libmutter-51.so)
+conflicts=($_pkgname)
+replaces=($_pkgname)
+source=(git+$url.git#tag=$pkgver
+	git+https://gitlab.gnome.org/GNOME/gvdb.git#commit=b54bc5da25127ef416858a3ad92e57159ff565b3
+	closed-lid-layout.patch
+	lid.patch
+	orientation-lock.patch)
+b2sums=(b5d7a1cab2f2b244dd0e5383893dfb0a86652cccf3a3ec004d36636e4bdd9251dc30606ad3cc783c0052850c0d9e7467b537e3b7464de7ebf2d11331e6fd0b53
+	f989bc2ceb52aad3c6a23c439df3bbc672bc11d561a247d19971d30cc85ed5d42295de40f8e55b13404ed32aa44f12307c9f5b470f2e288d1c9c8329255c43bf
+	SKIP SKIP SKIP)
+
+prepare() {
+	cat closed-lid-layout.patch lid.patch orientation-lock.patch | patch -d $_pkgname -p1
+}
+
+build() {
+	CFLAGS="${CFLAGS/-O2/-O3} -fno-semantic-interposition"
+	LDFLAGS+=" -Wl,-Bsymbolic-functions"
+	export MESON_PACKAGE_CACHE_DIR="$srcdir" # has gvdb
+	arch-meson $_pkgname build -D devkit=disabled -D docs=false \
+		-D installed_tests=false -D tests=disabled
+	meson compile -C build
+}
+
+# test/gnome.sh has no built-in screen, so test the fixes with Mutter's own tests.
+check() {
+	local tests=(monitor-{config,orientation}-tests)
+	arch-meson $_pkgname tests -D devkit=disabled -D docs=false \
+		-D installed_tests=false -D cogl_tests=false -D clutter_tests=false
+	ninja -C tests {data,src/tests}/gschemas.compiled src/frames/mutter-x11-frames \
+		src/compositor/plugins/libdefault.so src/tests/mutter-test-client \
+		"${tests[@]/#/src/tests/mutter-}"
+	XDG_RUNTIME_DIR=$(mktemp -d) meson test -C tests --no-rebuild --print-errorlogs "${tests[@]}"
+}
+
+package() {
+	meson install -C build --no-rebuild --destdir "$pkgdir"
+}

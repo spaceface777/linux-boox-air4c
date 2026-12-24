@@ -14,7 +14,7 @@ install -d -m777 "$PKGDEST" "$sources" /tmp/sources $BUILDDIR
 
 # Later packages need the earlier ones.
 [ $# -gt 0 ] || set -- qrtr rmtfs tqftpserv hexagonrpc iio-sensor-proxy-air4c \
-	libfprint-air4c air4c-tablet-mode air4c-config air4c-gnome air4c-firmware linux-air4c
+	libfprint-air4c mutter-air4c air4c-tablet-mode air4c-config air4c-gnome air4c-firmware linux-air4c
 for package; do
 	echo "== $package"
 	pacman -Sy > /dev/null

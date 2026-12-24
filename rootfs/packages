@@ -21,6 +21,7 @@ iio-sensor-proxy-air4c
 libfprint-air4c
 linux-air4c
 mesa
+mutter-air4c
 rmtfs
 tqftpserv
 vulkan-freedreno
