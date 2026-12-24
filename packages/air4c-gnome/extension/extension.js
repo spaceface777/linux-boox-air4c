@@ -5,8 +5,6 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Colours} from './colours.js';
 import {Display} from './display.js';
 import {Frontlight} from './frontlight.js';
-import {LockScreen} from './lockScreen.js';
-import {Login} from './login.js';
 import {Refresh} from './refresh.js';
 import {Shades} from './shades.js';
 import {Sleep} from './sleep.js';
@@ -15,8 +13,8 @@ import {Tweaks} from './tweaks.js';
 export default class Air4C extends Extension {
     enable() {
         const features = Main.sessionMode.isGreeter
-            ? [Frontlight, Refresh, Shades, Tweaks, Login]
-            : [Frontlight, Refresh, Shades, Tweaks, LockScreen, Sleep, Colours];
+            ? [Frontlight, Refresh, Shades, Tweaks]
+            : [Frontlight, Refresh, Shades, Tweaks, Sleep, Colours];
 
         this._display = new Display();
         this._features = [];

@@ -1,13 +1,13 @@
 #!/bin/bash
-# gnome.sh DIR MODE: starts the real GNOME Shell with the air4c-gnome and
-# mutter-air4c packages from DIR, without a screen. MODE is user, gdm (the login screen) or
-# initial-setup. See Dockerfile for the container options.
+# gnome.sh DIR MODE: starts GNOME Shell with our packages for it from DIR,
+# without a screen. MODE is user, gdm (the login screen) or initial-setup. See
+# Dockerfile for the container options.
 set -uo pipefail
 export LANG=C.UTF-8 MODE=$2
 
 if [ "$(id -u)" = 0 ]; then
 	set -e
-	pacman -U --noconfirm --ask 4 "$1"/{mutter-air4c,air4c-gnome}-[0-9]*.pkg.tar.* > /dev/null
+	pacman -U --noconfirm --ask 4 "$1"/{mutter-air4c,gnome-shell-air4c,air4c-gnome}-[0-9]*.pkg.tar.* > /dev/null
 
 	# The tablet's screen settings, for the screen of this test
 	mkdir -p /etc/xdg
@@ -25,18 +25,15 @@ if [ "$(id -u)" = 0 ]; then
 	install -m666 /dev/null /sys/bus/i2c/drivers/air4c-tcon/1-0034/refresh
 	install -m666 /dev/null /sys/bus/i2c/drivers/air4c-tcon/1-0034/quality
 
-	# And a login manager and GDM, which the lock screen needs.
+	# And a login manager, GDM and a fingerprint reader, which the lock screen needs.
 	mkdir -p /etc/dbus-1 /run/dbus
 	cat > /etc/dbus-1/system-local.conf <<-EOF
 		<busconfig><policy context="mandatory"><allow send_destination="*"/></policy></busconfig>
 	EOF
 	dbus-daemon --system --fork
 	python3 -m dbusmock --system --template logind > /tmp/logind.log 2>&1 &
-	gdm=(org.gnome.DisplayManager /org/gnome/DisplayManager/Manager)
-	python3 -m dbusmock --system "${gdm[@]}" org.gnome.DisplayManager.Manager > /tmp/gdm.log 2>&1 &
+	python3 "$(dirname "$0")/gdm.py" "$2" > /tmp/gdm.log 2>&1 &
 	gdbus wait --system --timeout 10 org.gnome.DisplayManager
-	gdbus call --system -d "${gdm[0]}" -o "${gdm[1]}" -m org.freedesktop.DBus.Mock.AddProperty \
-		org.gnome.DisplayManager.Manager Version "<'51'>" > /dev/null
 
 	# The cover, which Mutter asks UPower about
 	python3 -m dbusmock --system --template upower > /tmp/upower.log 2>&1 &
@@ -54,6 +51,8 @@ if [ "$(id -u)" = 0 ]; then
 	done
 
 	useradd -m anna
+	chpasswd <<< anna:right # the login screen hides users without one
+	/usr/lib/accounts-daemon > /tmp/accounts.log 2>&1 &
 	chown anna /sys/bus/i2c/drivers/air4c-tcon/1-0034/quality
 	install -d -o anna -m700 /run/anna
 	exec su anna -c "XDG_RUNTIME_DIR=/run/anna XDG_SESSION_TYPE=wayland MODE=$2 dbus-run-session bash $0 $1 $2 2> /tmp/session.log"
@@ -138,6 +137,11 @@ turn() { # ORIENTATION: turn the tablet, and tap the rotate button if it appears
 		a.style_class?.includes('touchup-floating-screen-rotation-button'))?.emit('clicked', 1)" > /dev/null
 	sleep 1
 }
+reader() { # METHOD [ARGUMENT]: see gdm.py
+	gdbus call --system -d org.gnome.DisplayManager -o /org/gnome/DisplayManager/Manager -m "air4c.Test.$@"
+}
+listens() { reader Running | grep -q gdm-fingerprint && echo yes || echo no; } # for a finger
+starts() { grep -c "^start gdm-$1 anna" /tmp/gdm.log; } # how often a service of GDM started
 displays=(-d org.gnome.Mutter.DisplayConfig -o /org/gnome/Mutter/DisplayConfig -m org.gnome.Mutter.DisplayConfig)
 rotation() { # 0 is portrait, and 1 the landscape with the fingerprint reader at the top right
 	gdbus call --session "${displays[@]}.GetCurrentState" | grep -oP '\[\(0, 0, [\d.]+, (uint32 )?\K\d'
@@ -154,9 +158,9 @@ done
 is "is running" "$(js Main.sessionMode.currentMode)" "$MODE"
 is "screen is at 200%" "$(js "global.display.get_monitor_scale(0)")" 2
 case $MODE in
-user) extensions="true true true" features=7 ;;
-gdm) extensions="true false false" features=5 ;;
-initial-setup) extensions="true false false" features=7 ;;
+user) extensions="true true true" features=6 ;;
+gdm) extensions="true false false" features=4 ;;
+initial-setup) extensions="true false false" features=6 ;;
 esac
 for _ in $(seq 15); do
 	[ "$(running)" != "$extensions" ] || break
@@ -173,6 +177,22 @@ is "hides the accessibility icon" "$(js "$icon")" false
 js "Main.overview.hide()" > /dev/null
 is "screen is white" "$(white)" yes
 is "refreshes once at the start" "$(refreshes)" 1
+
+if [ "$MODE" = gdm ]; then
+	login="Main.screenShield._dialog"
+	is "shows the users first" "$(js "[$login._userSelectionBox.visible, $login._authPrompt.visible].join()"), $(listens)" "true,false, no"
+	for fingerprint in true false true; do
+		gsettings set org.gnome.login-screen enable-fingerprint-authentication $fingerprint
+		# Shell only reads this at the start. Leave its first prompt as it is.
+		[ "$(starts password)" = 0 ] || js "$login._authPrompt._userVerifier._createAuthServices()" > /dev/null
+		js "$login._userList._items.values().next().value.emit('activate')" > /dev/null
+		sleep 2
+		is "fingerprint login set to $fingerprint: does that" "$(listens)" "$([ $fingerprint = true ] && echo yes || echo no)"
+		is "fingerprint login set to $fingerprint: asks for the password" "$(js "$login._authPrompt._entry.hint_text")" Password
+		js "$login.cancel()" > /dev/null
+		sleep 1
+	done
+fi
 
 if [ "$MODE" = user ]; then
 	sensor "{'HasAccelerometer': <true>}"
@@ -280,6 +300,83 @@ if [ "$MODE" = user ]; then
 		sleep 2
 	done
 
+	# The fingerprint reader, which is in the power button
+	dialog="Main.screenShield._dialog" prompt="Main.screenShield._dialog._authPrompt"
+	press() { js "$power" > /dev/null; sleep "$1"; }
+	press 2
+	press 1
+	is "fingerprint: listens once the screen turns on" "$(listens)" yes
+	is "fingerprint: behind the clock" "$(js "[$dialog._clock.visible, $dialog._promptBox.visible].join()")" true,false
+	is "fingerprint: does not open the keyboard" "$(js "$prompt.contains(global.stage.key_focus)")" false
+	js "globalThis.keys = global.stage.context.get_backend().get_default_seat().create_virtual_device(
+		imports.gi.Clutter.InputDeviceType.KEYBOARD_DEVICE);
+		for (const state of [1, 0]) keys.notify_keyval(imports.gi.GLib.get_monotonic_time(), 'x'.charCodeAt(0), state)" > /dev/null
+	sleep .5
+	is "a key opens the prompt and is part of the password" "$(js "$prompt._entry.text"), $(js "$prompt.contains(global.stage.key_focus)")" "x, true"
+	js "$prompt._entry.text = 'half a pass'" > /dev/null
+	before=$(starts password)
+	reader Finger timeout > /dev/null
+	is "fingerprint: stops after a while" "$(listens)" no
+	sleep 1.5
+	is "fingerprint: starts again" "$(listens)" yes
+	js "$dialog._showPrompt(); $dialog._showClock()" > /dev/null
+	is "fingerprint: still listens after going back to the clock" "$(listens)" yes
+	is "the clock takes the focus back" "$(js "$prompt.contains(global.stage.key_focus)")" false
+	reader Busy 1 > /dev/null
+	reader Finger timeout > /dev/null
+	sleep 2.5
+	is "fingerprint: tries again if the reader is in use" "$(listens)" yes
+	is "fingerprint: leaves the password alone" "$(js "$prompt._entry.text"), $(starts password)" "half a pass, $before"
+
+	press 2
+	press 1
+	is "turning the screen off forgets half a password" "$(js "$prompt._entry.text")" ""
+	before=$(starts fingerprint)
+	reader Busy 99 > /dev/null
+	reader Finger timeout > /dev/null
+	sleep 6
+	is "fingerprint: does not try forever" "$(($(starts fingerprint) - before))" 3
+	reader Busy 0 > /dev/null
+	press 2
+	press 1
+	reader Finger tries > /dev/null
+	sleep 1.5
+	is "fingerprint: stops after too many tries" "$(listens)" no
+	press 2
+	press 1
+	is "fingerprint: listens again after the next wake-up" "$(listens)" yes
+	reader Finger timeout > /dev/null
+	js "$air4c._display.turnOff()" > /dev/null
+	sleep 1.5
+	is "fingerprint: does not start with the screen off" "$(listens)" no
+	press 1
+	is "fingerprint: switching users asks GDM" "$(js "try { $dialog._otherUserClicked(); 'no' } catch (e) { e.message.split(':')[0] }")" "Could not identify the current session"
+	press 2
+	press 1
+	reader Finger match > /dev/null
+	sleep .5
+	is "fingerprint: unlocks" "$(js "$prompt.verificationStatus")" 3
+	js "Main.screenShield.deactivate(false)" > /dev/null
+	sleep 1.5
+
+	press 2
+	press 4 # until the hint about the finger is gone, which holds answers back
+	before=$(starts fingerprint)
+	reader Finger timeout > /dev/null
+	js "$prompt._entry.text = 'right'; $prompt._activateNext()" > /dev/null
+	sleep 2
+	is "the password unlocks" "$(js "$prompt.verificationStatus")" 3
+	is "fingerprint: does not start again after that" "$(starts fingerprint)" "$before"
+	js "Main.screenShield.deactivate(false)" > /dev/null
+	sleep 1.5
+
+	press 2
+	is "fingerprint: does not listen to the press that locks" "$(js Main.screenShield.locked), $(listens)" "true, no"
+	is "fingerprint: starts nothing twice" "$(grep -c '^already' /tmp/gdm.log)" 0
+	press 1
+	js "Main.screenShield.deactivate(false)" > /dev/null
+	sleep 2
+
 	# Turning the tablet. The cover keeps portrait and one of the landscapes. The
 	# others end when it opens, because Mutter refuses changes while it is closed.
 	for want in bottom-up:1:1 right-up:2:0 normal:3:0; do
@@ -330,6 +427,14 @@ if [ "$MODE" = user ]; then
 	js "Main.extensionManager.disableExtension('air4c@air4c.local')" > /dev/null
 	sleep 1
 	is "can be turned off" "$(js "Main.uiGroup.get_effects().length + ' ' + !!Main.panel.statusArea['air4c-refresh']")" "0 false"
+	js "Main.screenShield.lock(false)" > /dev/null
+	for mode in 3 0; do # the screen turns off and on
+		sleep 1
+		gdbus call --session "${displays[@]:0:4}" -m org.freedesktop.DBus.Properties.Set \
+			org.gnome.Mutter.DisplayConfig PowerSaveMode "<$mode>" > /dev/null
+	done
+	sleep 1
+	is "the lock screen listens for a finger without the extension" "$(listens)" yes
 fi
 # D-Bus errors are about the login manager and GDM, which are not real here.
 is "no errors in the log" "$(grep -E 'Air4C:|JS ERROR: [^G]' /tmp/shell.log | head -5)" ""

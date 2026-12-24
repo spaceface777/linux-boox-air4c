@@ -2,6 +2,7 @@
 import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 import {Lightbox} from 'resource:///org/gnome/shell/ui/lightbox.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {UnlockDialog} from 'resource:///org/gnome/shell/ui/unlockDialog.js';
 
 // Small changes that suit E Ink. More of them are in stylesheet.css.
 export class Tweaks {
@@ -14,6 +15,16 @@ export class Tweaks {
                 if (params.radialEffect)
                     params = {...params, radialEffect: false, fadeFactor: 0};
                 original.call(this, container, params);
+            };
+        });
+
+        // GNOME dims and blurs the wallpaper of the lock screen too much.
+        this._injections.overrideMethod(UnlockDialog.prototype, '_updateBackgroundEffects', original => {
+            return function () {
+                original.call(this);
+                const radius = settings.get_int('lock-blur');
+                for (const widget of this._backgroundGroup)
+                    widget.get_effect('blur')?.set({brightness: 1, radius});
             };
         });
 
