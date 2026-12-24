@@ -126,6 +126,21 @@ greys() { # FILE: the greys in the middle of the test's grey square, and whether
 		print(sorted(set(dots)), 0.4 < dots.count(255) / len(dots) < 0.6)
 	EOF
 }
+even() { # FILE: are the dots of the grey square even under the red, the blue and the green filters?
+	python3 - "$1" <<-EOF
+		import gi, statistics, sys
+		gi.require_version('GdkPixbuf', '2.0')
+		from gi.repository import GdkPixbuf
+		p = GdkPixbuf.Pixbuf.new_from_file(sys.argv[1])
+		data, row, step = p.get_pixels(), p.get_rowstride(), p.get_n_channels()
+		left, top = p.get_width() // 2 - 66, p.get_height() // 2 - 66
+		# Every 12x12 pixels should have as many white dots of each colour. The filters
+		# are (x + y) % 3 in portrait, and the panel is mounted a quarter turn from that.
+		blocks = [[data[y * row + x * step] for y in range(b, b + 12) for x in range(a, a + 12) if (x - y) % 3 == colour]
+			for a in range(left, left + 132, 12) for b in range(top, top + 132, 12) for colour in range(3)]
+		print(statistics.pstdev(b.count(255) / len(b) for b in blocks) < 0.04)
+	EOF
+}
 same() { # FILE FILE: are the middles of these pictures the same, pixel by pixel?
 	python3 - "$@" <<-EOF
 		import gi, sys
@@ -505,6 +520,7 @@ if [ "$MODE" = user ]; then
 	is "enhances colours" "$(js "$colours")" true
 	grey_square
 	is "greys become black and white dots" "$(greys /tmp/screen.png)" "[0, 255] True"
+	is "the dots are even under each colour filter" "$(even /tmp/screen.png)" True
 	is "screenshots have real greys" "$(greys /tmp/screenshot.png)" "[128] False"
 	is "recordings have real greys" "$(greys /tmp/recording.png)" "[128] False"
 	js "Main.extensionManager.disableExtension('air4c@air4c.local')" > /dev/null

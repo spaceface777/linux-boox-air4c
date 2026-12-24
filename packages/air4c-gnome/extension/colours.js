@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import Cogl from 'gi://Cogl';
+import Gio from 'gi://Gio';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 const KEYS = ['black-point', 'white-point', 'gamma', 'contrast', 'saturation'];
 
+// Four thresholds in a number, and four numbers in a vector
+const [, dots] = Gio.File.new_for_uri(import.meta.url).get_parent().get_child('dots.bin').load_contents(null);
+const DOTS = new Uint32Array(dots.slice().buffer).join('u,').replace(/((?:\d+u,){3}\d+)u?/g, 'uvec4($1u)');
+
 const FUNCTIONS = `
+const highp uvec4 DOTS[576] = uvec4[576](${DOTS});
+
 vec3 air4c_transform(vec3 c) {
     c = clamp((c - BLACK_POINT) / max(WHITE_POINT - BLACK_POINT, 0.001), 0.0, 1.0);
     c = pow(c, vec3(1.0 / max(GAMMA, 0.01)));
@@ -13,12 +20,15 @@ vec3 air4c_transform(vec3 c) {
     return clamp(y + (c - y) * SATURATION, 0.0, 1.0);
 }
 
-// Interleaved gradient noise: every pixel gets a fixed threshold, so an unchanged
-// picture stays unchanged. "yx", because the screen is mounted a quarter turn from
-// portrait (see "rotation" in air4c.dts).
+// Every pixel has a fixed threshold, so an unchanged picture stays unchanged. The
+// table fits the panel's colour filters, see dots.py. It is upright in portrait, but
+// the panel is mounted a quarter turn from that ("rotation" in air4c.dts), and
+// Mutter's own buffers count the rows from the top.
 vec3 air4c_dots(vec3 c) {
-    float noise = fract(52.9829189 * fract(dot(gl_FragCoord.yx, vec2(0.06711056, 0.00583715))));
-    return step(vec3(0.03 + 0.94 * noise), c);
+    ivec2 p = ivec2(gl_FragCoord.xy) % 96;
+    int i = p.x * 96 + 95 - p.y;
+    highp uint threshold = DOTS[i / 16][i / 4 % 4] >> uint(i % 4 * 8) & 255u;
+    return step(vec3(0.03 + 0.94 * (float(threshold) + 0.5) / 256.0), c);
 }
 `;
 
